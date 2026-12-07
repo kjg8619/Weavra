@@ -1657,3 +1657,18 @@
   - 반복 1회라 분산을 모른다.
 - 다음 단계: REVISE 수용 조건(미충족 기준 또는 blocker 이슈 필요)을 Kernel 판정 검증에 추가하는 방안 검토; 비싼 경로의 비용 대비 효과를 보려면 반복 3회 이상.
 - 커밋 상태: 미커밋. stage/commit/push/stash/checkout/reset 없음.
+
+## 2026-12-07 KST: 최신 Pi/T3Code 기반 재구성 — 1단계 인벤토리
+
+- 단계/상태: 1단계 완료. 소유자 요청(Discord 1579296009044107377, 승인 1579296254645641249). lane `weavra-rebase-latest`, branch `feat/rebase-latest-upstream`(로컬 전용).
+- 변경:
+  - `feat/rebase-latest-upstream`을 `devlop`(`d73b3d1cb`)에서 `fix/core-reliability-20261106`(`bb118bc4c`)로 fast-forward했다. `bb118bc4c`는 `devlop` + 194커밋이고 `feat/problem-cycle`(`c9068f961`)을 포함한다. 다른 branch·worktree는 읽기만 했다.
+  - `docs/migration/REBASE_LATEST_INVENTORY.md`와 부록 3개(`rebase-latest-pi-weavra-files.txt`, `rebase-latest-t3code-weavra-files.txt`, `rebase-latest-dryrun-conflicts.txt`)를 추가했다.
+- 실행한 확인(현재 확인, 2026-12-07):
+  - upstream fork point: Pi `f9bcd351d`(v0.85.1-71, fork 121커밋), T3Code `d6f291303`(2026-09-20, fork 6커밋). 목표: Pi `v1.8.0`=`867444aa6`, T3Code `v0.1.14`=`c0eed7328`.
+  - Weavra 변경량: runtime/pi 474파일, app/t3code 1,007파일.
+  - `git merge-tree --write-tree` 시험 병합: Pi 충돌 116(내용 87, modify/delete 29), T3Code 충돌 719(내용 532, modify/delete 184, add/add 3). T3Code v0.1.14는 Weavra가 연결된 server orchestration 계층을 삭제했다.
+  - company-runtime이 쓰는 Pi 공개 심볼은 v1.8.0에서 `pi-ai`의 `Type`만 빠졌다(이름 기준, 시그니처는 이식 때 확인).
+- 남은 한계: `hig/06-sidebar-status`의 사이드바 수정 7건은 통합 line에 없어 이식 대상에서 뺐다. 실행 검증은 아직 없다(2단계).
+- 다음 단계: 2단계 — 두 upstream baseline 커밋, Weavra 코드 이식, 테스트·빌드·9-27 파일럿 시나리오.
+- 커밋 상태: 이 branch에 로컬 커밋. push 없음.
