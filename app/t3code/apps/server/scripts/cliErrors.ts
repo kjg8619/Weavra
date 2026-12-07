@@ -59,11 +59,14 @@ export class ServerCliExecutableImportError extends Schema.TaggedError<ServerCli
   }
 }
 
-export class ServerCliPublicationUnavailableError extends Schema.TaggedError<ServerCliPublicationUnavailableError>()(
-  "ServerCliPublicationUnavailableError",
-  {},
+export class ServerCliBootstrapTooLargeError extends Schema.TaggedError<ServerCliBootstrapTooLargeError>()(
+  "ServerCliBootstrapTooLargeError",
+  {
+    bootstrapPath: Schema.String,
+    bytes: Schema.Number,
+  },
 ) {
   override get message(): string {
-    return "Weavra server publication is unavailable: no independent release infrastructure is configured. Use build-exe and scripts/build-cli-archive.ts for local artifacts.";
+    return `${this.bootstrapPath} is ${this.bytes} bytes. The CLI was bundled into the executable bootstrap; keep ./binMain.ts external.`;
   }
 }

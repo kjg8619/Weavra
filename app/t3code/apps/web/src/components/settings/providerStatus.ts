@@ -1,18 +1,21 @@
-import type { ServerProvider, ServerProviderVersionAdvisory } from "@t3tools/contracts";
-import { ko } from "~/i18n/ko";
+import type {
+  ServerProvider,
+  ServerProviderVersionAdvisory,
+  ServerProviderCompatibilityAdvisory,
+} from "@t3tools/contracts";
+import { msg } from "gt-react";
 
-const copy = ko.providers.status;
+import { m, type MessageResolver } from "../../i18n/messages";
 
-/**
- * Visual treatment for each server-reported provider status. Centralized so
- * the default-driver card and per-instance cards share the same language.
- */
 export const PROVIDER_STATUS_STYLES = {
   disabled: {
     dot: "bg-muted-foreground/50",
   },
   error: {
     dot: "bg-destructive",
+  },
+  neutral: {
+    dot: "bg-muted-foreground",
   },
   ready: {
     dot: "bg-success",
@@ -24,134 +27,168 @@ export const PROVIDER_STATUS_STYLES = {
 
 export type ProviderStatusKey = keyof typeof PROVIDER_STATUS_STYLES;
 
-/**
- * Derive the headline + detail copy shown under a provider's name in the
- * settings page. Prefers `provider.message` for server-supplied detail and
- * falls back to generic phrasing when the server has not yet reported any
- * state — which happens before the first probe or when an instance names a
- * driver this build does not ship. A ready provider without account metadata
- * remains available and does not imply an authentication failure.
- */
+/** The server names a custom endpoint in English; other auth labels are product or plan names. */
+export function providerAuthLabel(
+  auth: Pick<ServerProvider["auth"], "label" | "type">,
+  resolve: MessageResolver = m,
+): string | undefined {
+  if (auth.type === "customEndpoint") return resolve(msg("Custom API endpoint"));
+  return auth.label ?? auth.type;
+}
+
+// Antigravity's local health check verifies installation, not Google sign-in.
+// API-key and Agent Platform warnings still need attention.
+function isAntigravitySignInUnchecked(provider: ServerProvider): boolean {
+  return (
+    provider.driver === "antigravity" &&
+    provider.installed &&
+    provider.status === "warning" &&
+    provider.auth.status === "unknown" &&
+    (provider.auth.type === undefined ||
+      provider.auth.type === "oauth-personal" ||
+      provider.auth.type === "oauth-business")
+  );
+}
+
+export function getProviderStatusKey(provider: ServerProvider | undefined): ProviderStatusKey {
+  if (provider && !provider.enabled) return "disabled";
+  if (provider && isAntigravitySignInUnchecked(provider)) return "neutral";
+  return provider?.status ?? "warning";
+}
+
 export function getProviderSummary(
   provider: ServerProvider | undefined,
-  options?: { readonly concise?: boolean },
+  resolve: MessageResolver = m,
 ) {
   if (!provider) {
     return {
-      headline: copy.checking,
-      detail: copy.checkingDetail,
+      headline: resolve(msg("Checking provider status")),
+      detail: resolve(
+        msg("Waiting for the server to report installation and authentication details."),
+      ),
     };
   }
   if (!provider.enabled || provider.status === "disabled") {
     return {
-      headline: ko.common.disabled,
-      detail: provider.message ?? copy.disabledDetail,
+      headline: resolve(msg({ context: "provider status" })`Disabled`),
+      detail:
+        provider.message ??
+        resolve(msg("This provider is installed but disabled for new sessions in T3 Code.")),
     };
   }
   if (!provider.installed) {
     return {
-      headline: copy.notFound,
-      detail: provider.message ?? copy.notFoundDetail,
+      headline: resolve(msg({ context: "provider status, CLI is missing" })`Not found`),
+      detail: provider.message ?? resolve(msg("CLI not detected on PATH.")),
     };
   }
   if (provider.auth.status === "unauthenticated") {
+    const authLabel = providerAuthLabel(provider.auth, resolve);
     return {
-      headline: copy.notAuthenticated,
+      headline: authLabel
+        ? resolve(msg`Not authenticated · ${{ method: authLabel }}`)
+        : resolve(msg("Not authenticated")),
+      detail: provider.message ?? null,
+    };
+  }
+  if (isAntigravitySignInUnchecked(provider)) {
+    return {
+      headline: resolve(msg("Installed · Sign-in not checked")),
       detail: provider.message ?? null,
     };
   }
   if (provider.status === "warning") {
     return {
-      headline: copy.needsAttention,
-      detail: provider.message ?? copy.warningDetail,
+      headline: resolve(msg("Needs attention")),
+      detail:
+        provider.message ??
+        resolve(msg("The provider is installed, but the server could not fully verify it.")),
     };
   }
   if (provider.status === "error") {
     return {
-      headline: ko.common.unavailable,
-      detail: provider.message ?? copy.errorDetail,
+      headline: resolve(msg({ context: "provider status" })`Unavailable`),
+      detail: provider.message ?? resolve(msg("The provider failed its startup checks.")),
     };
   }
   if (provider.auth.status === "authenticated") {
-    const authLabel = provider.auth.label ?? provider.auth.type;
+    const authLabel = providerAuthLabel(provider.auth, resolve);
     return {
-      headline:
-        !options?.concise && authLabel ? copy.authenticatedWith(authLabel) : copy.authenticated,
+      headline: authLabel
+        ? resolve(msg`Authenticated · ${{ method: authLabel }}`)
+        : resolve(msg("Authenticated")),
       detail: provider.message ?? null,
     };
   }
   return {
-    headline: copy.available,
+    headline: resolve(msg({ context: "provider status" })`Available`),
     detail: provider.message ?? null,
   };
 }
 
-/**
- * Korean cause and recovery for a structured provider failure, derived only
- * from status fields the server already reports. Shown before the original
- * diagnostics, which stay untranslated. Null when nothing needs recovery.
- */
-export function getProviderRecoveryGuidance(
-  provider: ServerProvider | undefined,
-): { readonly cause: string; readonly action: string } | null {
-  if (!provider || !provider.enabled || provider.status === "disabled") return null;
-  const hasSetup = provider.driver === "antigravity" || provider.setup !== undefined;
-  if (!provider.installed) {
-    return {
-      cause: copy.notInstalledCause,
-      action:
-        hasSetup && provider.setup?.canInstall !== false
-          ? copy.notInstalledSetupAction
-          : copy.notInstalledAction,
-    };
-  }
-  if (provider.auth.status === "unauthenticated") {
-    return {
-      cause: copy.unauthenticatedCause,
-      action:
-        hasSetup && provider.setup?.canAuthenticate !== false
-          ? copy.unauthenticatedSetupAction
-          : copy.unauthenticatedAction,
-    };
-  }
-  if (provider.status === "error") {
-    return { cause: copy.errorCause, action: copy.diagnosticsAction };
-  }
-  if (provider.status === "warning") {
-    return { cause: copy.warningCause, action: copy.diagnosticsAction };
-  }
-  if (provider.versionAdvisory?.status === "behind_latest") {
-    return { cause: copy.versionBehindCause, action: copy.versionBehindAction };
-  }
-  return null;
-}
-
-/**
- * Normalize a version string for display. Adds the `v` prefix when the
- * driver reported a bare version (e.g. `1.2.3`) so cards render
- * consistently regardless of driver.
- */
 export function getProviderVersionLabel(version: string | null | undefined) {
   if (!version) return null;
-  // Antigravity reports a release tag such as `agy_acp_server_20260818_01_RC01`.
-  // Show the date and candidate so the row title keeps room for the name.
   const antigravity = /^agy_acp_server_(\d{4})(\d{2})(\d{2})_\d+(?:_(\w+))?$/.exec(version);
   if (antigravity) {
     const [, year, month, day, candidate] = antigravity;
     return `${year}-${month}-${day}${candidate ? ` ${candidate}` : ""}`;
   }
-  // Only bare semver-like versions get a `v` prefix. Other tags are shown as-is.
   return /^\d/.test(version) ? `v${version}` : version;
 }
 
+const COMPATIBILITY_TITLES = {
+  graceful: msg("Limited support"),
+  unsupported: msg("Unsupported version"),
+  broken: msg("Known broken version"),
+} as const;
+
 export function getProviderVersionAdvisoryPresentation(
   advisory: ServerProviderVersionAdvisory | undefined,
+  compatibility?: ServerProviderCompatibilityAdvisory | undefined,
+  showCompatibility = true,
+  resolve: MessageResolver = m,
 ): {
+  readonly title: string;
   readonly detail: string;
   readonly updateCommand: string | null;
   readonly emphasis: "normal" | "strong";
+  readonly targetVersion: string | null;
 } | null {
-  if (!advisory || advisory.status === "current" || advisory.status === "unknown") {
+  const latestIsIncompatible =
+    compatibility?.latestVersionStatus === "broken" ||
+    compatibility?.latestVersionStatus === "unsupported";
+  if (
+    showCompatibility &&
+    compatibility &&
+    (compatibility.status === "graceful" ||
+      compatibility.status === "unsupported" ||
+      compatibility.status === "broken")
+  ) {
+    const targetVersion = compatibility.recommendedVersion;
+    const recommendation = getProviderVersionLabel(targetVersion) ?? compatibility.recommendedRange;
+    // Latest package versions cannot be updated into recommendations requiring another package.
+    const isAlreadyLatest = advisory?.status === "current";
+    return {
+      title: resolve(COMPATIBILITY_TITLES[compatibility.status]),
+      detail:
+        compatibility.message ??
+        (recommendation
+          ? resolve(msg`Use ${{ version: recommendation }} for full support.`)
+          : resolve(msg("Update for full support."))),
+      updateCommand:
+        targetVersion || latestIsIncompatible || isAlreadyLatest
+          ? null
+          : (advisory?.updateCommand ?? null),
+      emphasis: compatibility.status === "graceful" ? "normal" : "strong",
+      targetVersion,
+    };
+  }
+  if (
+    !advisory ||
+    advisory.status === "current" ||
+    advisory.status === "unknown" ||
+    latestIsIncompatible
+  ) {
     return null;
   }
 
@@ -159,10 +196,34 @@ export function getProviderVersionAdvisoryPresentation(
   const versionLabel = getProviderVersionLabel(version);
 
   return {
+    title: resolve(msg("Update available")),
     detail:
       advisory.message ??
-      (versionLabel ? copy.updateInstallVersion(versionLabel) : copy.updateInstallLatest),
+      (versionLabel
+        ? resolve(msg`Update available: install ${{ version: versionLabel }}.`)
+        : resolve(msg("Update available: install the latest provider version."))),
     updateCommand: advisory.updateCommand,
     emphasis: "normal" as const,
+    targetVersion: null,
   };
+}
+
+// npm can install a launcher without its platform package; the launcher then reports this.
+const MISSING_PLATFORM_PACKAGE = "Missing optional dependency";
+
+export function getProviderReinstallCommand(provider: ServerProvider | undefined) {
+  const advisory = provider?.versionAdvisory;
+  if (
+    !provider?.installed ||
+    provider.status !== "error" ||
+    provider.version ||
+    !provider.message?.includes(MISSING_PLATFORM_PACKAGE) ||
+    provider.compatibilityAdvisory?.latestVersionStatus === "broken" ||
+    provider.compatibilityAdvisory?.latestVersionStatus === "unsupported" ||
+    advisory?.canUpdate !== true ||
+    !advisory.updateCommand
+  ) {
+    return null;
+  }
+  return advisory.updateCommand;
 }

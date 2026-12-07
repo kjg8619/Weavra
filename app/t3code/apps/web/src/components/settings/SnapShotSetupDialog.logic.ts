@@ -1,5 +1,7 @@
 import type { DesktopSnapShotState } from "@t3tools/contracts";
-import { ko } from "~/i18n/ko";
+import { msg } from "gt-react";
+
+import { m, type MessageResolver } from "../../i18n/messages";
 
 export type CaptureSetupStep = "access" | "shortcut";
 
@@ -50,7 +52,10 @@ export function captureSetupMacPermissionsReady(
   return permissions.screenRecording && (!includeAccessibility || permissions.accessibility);
 }
 
-export function captureSetupCheckMessage(state: DesktopSnapShotState): string {
+export function captureSetupCheckMessage(
+  state: DesktopSnapShotState,
+  resolve: MessageResolver = m,
+): string {
   const backend = captureSetupBackend(state);
   const gnome = backend === "gnome";
   if (
@@ -59,13 +64,15 @@ export function captureSetupCheckMessage(state: DesktopSnapShotState): string {
     (backend === "kde" && state.kdeHelper?.status === "error") ||
     (backend === "hyprland" && state.hyprlandHelper?.status === "error")
   )
-    return ko.settings.snapshotSetupChecks.unableToCheck;
-  if (captureSetupBackend(state) === "picker") return ko.settings.snapshotSetupChecks.pickerReady;
+    return resolve(msg("Still unable to check access. See Advanced for help."));
+  if (captureSetupBackend(state) === "picker") {
+    return resolve(msg("Ready. You'll choose a window each time."));
+  }
   if (gnome && state.gnomeExtension?.status === "restart-required")
-    return ko.settings.snapshotSetupChecks.waitingForSignOut;
+    return resolve(msg("Still waiting for you to sign out and back in."));
   return captureSetupAccessReady(state)
-    ? ko.settings.snapshotSetupChecks.ready
-    : ko.settings.snapshotSetupChecks.notReady;
+    ? resolve(msg("Ready. Continue to choose your shortcut."))
+    : resolve(msg("Not ready yet. Finish the step above."));
 }
 
 export function captureSetupShortcutReady(state: DesktopSnapShotState, unsaved: boolean): boolean {
@@ -82,8 +89,8 @@ export function captureSetupInitialStep(
 ): CaptureSetupStep {
   if (!captureSetupAccessReady(state)) return "access";
   if (requested === "resume") {
-    // A disabled native backend hasn't checked system permissions yet. A picker
-    // still needs its explanation; neither is proof of active-window access.
+    // Disabled backends have not checked permissions; pickers need an explanation, not an active-window
+    // access claim.
     if (
       (state.mode === "direct" && !state.shortcutRegistered) ||
       captureSetupBackend(state) === "picker"

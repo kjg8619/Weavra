@@ -1,35 +1,32 @@
-import { setManagedRelaySession } from "@t3tools/client-runtime/relay";
-import { reportAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { type ReactNode, useEffect } from "react";
+import { ClerkProvider, getClerkInstance } from "@clerk/expo";
+import { tokenCache } from "@clerk/expo/token-cache";
+import type { ReactNode } from "react";
 
-import { appAtomRegistry } from "../../state/atom-registry";
-import { clearAgentAwarenessRegistrationRecord } from "../../persistence/imperative";
-import { getAgentLiveActivities } from "../agent-awareness/agentLiveActivity";
-import { clearAndroidAgentNotifications } from "../agent-awareness/androidNotifications";
+import { cloudAccountService, deactivateCloudRelayAccount } from "./cloudAccountService";
+import { resolveCloudPublicConfig } from "./publicConfig";
 
-export async function deactivateCloudRelayAccount(): Promise<void> {
-  setManagedRelaySession(appAtomRegistry, null);
-  const activities = await settlePromise(async () => {
-    clearAndroidAgentNotifications();
-    for (const activity of getAgentLiveActivities()) {
-      const ended = await settlePromise(() => activity.end("immediate"));
-      if (ended._tag === "Failure") {
-        reportAtomCommandResult(ended, { label: "local Live Activity cleanup" });
-      }
-    }
-  });
-  if (activities._tag === "Failure") {
-    reportAtomCommandResult(activities, { label: "local notification cleanup" });
-  }
-  const registration = await settlePromise(clearAgentAwarenessRegistrationRecord);
-  if (registration._tag === "Failure") {
-    reportAtomCommandResult(registration, { label: "saved push registration cleanup" });
-  }
+const cloudConfig = resolveCloudPublicConfig();
+// Build-time constant: null when this build has no cloud config.
+const publishableKey = cloudConfig.relay.url ? cloudConfig.clerk.publishableKey : null;
+
+if (publishableKey) {
+  // The same native singleton ClerkProvider renders with, so the service
+  // observes it for the app's lifetime without a React subscription.
+  cloudAccountService.attach(getClerkInstance({ publishableKey }));
+} else {
+  // Without cloud config no account can ever activate, so drop anything a
+  // previous build with cloud enabled left registered.
+  deactivateCloudRelayAccount();
 }
 
 export function CloudAuthProvider(props: { readonly children: ReactNode }) {
-  useEffect(() => {
-    void deactivateCloudRelayAccount();
-  }, []);
-  return props.children;
+  if (!publishableKey) {
+    return props.children;
+  }
+
+  return (
+    <ClerkProvider publishableKey={publishableKey} tokenCache={tokenCache}>
+      {props.children}
+    </ClerkProvider>
+  );
 }

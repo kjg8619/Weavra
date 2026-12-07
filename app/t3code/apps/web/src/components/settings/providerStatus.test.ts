@@ -1,8 +1,7 @@
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { getProviderRecoveryGuidance, getProviderSummary } from "./providerStatus";
-import { ko } from "~/i18n/ko";
+import { getProviderSummary, getProviderVersionAdvisoryPresentation } from "./providerStatus";
 
 const provider: ServerProvider = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -19,39 +18,6 @@ const provider: ServerProvider = {
 };
 
 describe("getProviderSummary", () => {
-  it("keeps account metadata and long diagnostics out of the structured headline", () => {
-    const message = "Synthetic CLI diagnostic\n".repeat(80);
-    const summary = getProviderSummary(
-      {
-        ...provider,
-        auth: { status: "authenticated", label: "account-".repeat(80) },
-        message,
-      },
-      { concise: true },
-    );
-    expect(summary.headline).toBe(
-      getProviderSummary({ ...provider, auth: { status: "authenticated" } }, { concise: true })
-        .headline,
-    );
-    expect(summary.detail).toBe(message);
-  });
-
-  it("preserves the account metadata for consumers that do not request a concise status", () => {
-    const label = "synthetic-account-type";
-    const summary = getProviderSummary({
-      ...provider,
-      auth: { status: "authenticated", label },
-    });
-    expect(summary.headline.endsWith(label)).toBe(true);
-  });
-
-  it("reports ready providers with unknown authentication as available", () => {
-    expect(getProviderSummary({ ...provider, auth: { status: "unknown" } })).toEqual({
-      headline: ko.providers.status.available,
-      detail: null,
-    });
-  });
-
   it("does not hide a provider error behind a previous authenticated state", () => {
     expect(
       getProviderSummary({
@@ -60,21 +26,8 @@ describe("getProviderSummary", () => {
         message: "The provider process failed to start.",
       }),
     ).toEqual({
-      headline: ko.common.unavailable,
+      headline: "Unavailable",
       detail: "The provider process failed to start.",
-    });
-  });
-
-  it("does not hide a provider warning behind an authenticated state", () => {
-    expect(
-      getProviderSummary({
-        ...provider,
-        status: "warning",
-        message: "The provider version is unsupported.",
-      }),
-    ).toEqual({
-      headline: ko.providers.status.needsAttention,
-      detail: "The provider version is unsupported.",
     });
   });
 
@@ -87,43 +40,78 @@ describe("getProviderSummary", () => {
         message: "Run codex login.",
       }),
     ).toEqual({
-      headline: ko.providers.status.notAuthenticated,
+      headline: "Not authenticated",
       detail: "Run codex login.",
     });
   });
-
-  it("treats a disabled provider status as disabled even before its enabled flag updates", () => {
-    expect(getProviderSummary({ ...provider, status: "disabled" }).headline).toBe(
-      ko.common.disabled,
-    );
-  });
 });
 
-describe("getProviderRecoveryGuidance", () => {
-  const raw = "HIG fixture requires codex login";
+it("does not suggest copying a command that installs an incompatible latest version", () => {
+  const advisory = {
+    status: "behind_latest" as const,
+    currentVersion: "1.0.0",
+    latestVersion: "2.0.0",
+    updateCommand: "npm install -g fixture@latest",
+    canUpdate: true,
+    checkedAt: provider.checkedAt,
+    message: null,
+  };
+  const compatibility = {
+    status: "supported" as const,
+    latestVersionStatus: "broken" as const,
+    message: null,
+    recommendedRange: null,
+    recommendedVersion: null,
+  };
+  expect(getProviderVersionAdvisoryPresentation(advisory, compatibility)).toBeNull();
+  expect(
+    getProviderVersionAdvisoryPresentation(advisory, { ...compatibility, status: "broken" }, false),
+  ).toBeNull();
+  expect(
+    getProviderVersionAdvisoryPresentation(advisory, {
+      ...compatibility,
+      latestVersionStatus: "supported",
+    }),
+  ).not.toBeNull();
+});
 
-  it("gives each structured failure its own catalog cause and action, leaving the raw diagnostic intact", () => {
-    const cases = [
-      { ...provider, installed: false, message: raw },
-      { ...provider, auth: { status: "unauthenticated" as const }, message: raw },
-      { ...provider, status: "error" as const, message: raw },
-      { ...provider, status: "warning" as const, message: raw },
-    ];
-    const guidance = cases.map((entry) => getProviderRecoveryGuidance(entry));
-    const causes = guidance.map((entry) => entry?.cause);
-    expect(new Set(causes).size).toBe(cases.length);
-    for (const [index, entry] of guidance.entries()) {
-      expect(entry).not.toBeNull();
-      expect(entry!.cause).not.toContain(raw);
-      expect(entry!.action).not.toContain(raw);
-      expect(getProviderSummary(cases[index]!).detail).toBe(raw);
-    }
+it("shows compatibility in the version popover even when the installed version is current", () => {
+  const advisory = {
+    status: "current" as const,
+    currentVersion: "2.0.0",
+    latestVersion: "2.0.0",
+    updateCommand: "npm install -g fixture@latest",
+    canUpdate: true,
+    checkedAt: provider.checkedAt,
+    message: null,
+  };
+  const compatibility = {
+    status: "broken" as const,
+    latestVersionStatus: "broken" as const,
+    message: "This version drops turns. Use 1.9.0.",
+    recommendedRange: null,
+    recommendedVersion: "1.9.0",
+  };
+  expect(getProviderVersionAdvisoryPresentation(advisory, compatibility)).toEqual({
+    title: "Known broken version",
+    detail: compatibility.message,
+    updateCommand: null,
+    emphasis: "strong",
+    targetVersion: "1.9.0",
   });
-
-  it("has no guidance for a ready or disabled provider", () => {
-    expect(getProviderRecoveryGuidance(provider)).toBeNull();
-    expect(
-      getProviderRecoveryGuidance({ ...provider, enabled: false, installed: false }),
-    ).toBeNull();
+  expect(
+    getProviderVersionAdvisoryPresentation(undefined, {
+      ...compatibility,
+      status: "graceful",
+      recommendedVersion: null,
+      recommendedRange: ">=2.1.0",
+      message: null,
+    }),
+  ).toEqual({
+    title: "Limited support",
+    detail: "Use >=2.1.0 for full support.",
+    updateCommand: null,
+    emphasis: "normal",
+    targetVersion: null,
   });
 });

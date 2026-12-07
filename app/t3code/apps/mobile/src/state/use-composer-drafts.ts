@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { pendingTaskDraftKey } from "./pending-task-identity";
+import { msg } from "gt-react-native";
+import { m } from "../i18n/messages";
 import {
   EnvironmentId as EnvironmentIdSchema,
   ModelSelection as ModelSelectionSchema,
@@ -8,27 +9,34 @@ import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   ForwardCompatibleArray,
   OrchestrationMessageContext,
-  OrchestrationMessage,
-  ThreadId,
-  WorkspaceTurnStartRefusalPayload,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProjectId as ProjectIdSchema,
   ProviderInteractionMode as ProviderInteractionModeSchema,
+  ProviderOptionSelection as ProviderOptionSelectionSchema,
   RuntimeMode as RuntimeModeSchema,
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
   type ProviderInteractionMode,
+  type ProviderOptionSelection,
   type RuntimeMode,
+  type ScopedThreadRef,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { useEffect } from "react";
-import { Atom } from "effect/unstable/reactivity";
+import { useEffect, useState } from "react";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as Option from "effect/Option";
+import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type {
+  EnvironmentShellState,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
+import { draftModelPickMatchesThread } from "@t3tools/shared/model";
 
-import { prepareAtomicFileWriter } from "../lib/atomic-file";
-import { scopedThreadKey } from "../lib/scopedEntities";
-import { mergeRejectedComposerContext } from "../lib/rejectedComposerSend";
+import { writeFileAtomically } from "../lib/atomic-file";
 import { createComposerContextHistory, referencedComposerContext } from "../lib/composerContext";
+import { isQueuedEditDraftKey } from "./queued-edit-draft-key";
 import {
   collectComposerContextReferences,
   formatComposerContextReference,
@@ -37,16 +45,22 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import { imageMimeType } from "@t3tools/shared/image";
 import { videoMimeType } from "@t3tools/shared/video";
-import { stableStringify } from "@t3tools/shared/relaySigning";
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import {
   composerAttachmentFileReferenceKey,
   isComposerAttachmentFileRetained,
-  retainComposerAttachmentFile,
 } from "../lib/composerAttachmentFiles";
+import {
+  registerComposerAttachmentUnusedHandler,
+  retainComposerAttachmentFileForPreview,
+} from "../lib/composerAttachmentPreviewRetention";
 import type { DraftComposerAttachment, FileBackedComposerAttachment } from "../lib/composerImages";
 import { SerializedAsyncQueue } from "../lib/serialized-async-queue";
 import { appAtomRegistry } from "./atom-registry";
+import {
+  abortComposerDraftOperations,
+  abortComposerDraftOperationsWhere,
+} from "./composerDraftOperations";
 import {
   isNewTaskDraftKey,
   newTaskDraftKey,
@@ -56,24 +70,15 @@ import {
   decodeQueuedThreadMessage,
   encodeQueuedThreadMessage,
   QueuedThreadMessageSchema,
-  threadOutboxStorageIdentity,
   type QueuedThreadMessage,
 } from "./thread-outbox-model";
 import { flushThreadOutbox, threadOutboxManager } from "./thread-outbox";
-import { optimisticThreadOutboxOwnersAtom } from "./thread-outbox-ownership";
-import { ownedThreadOutboxPayloads } from "./thread-outbox-record";
-import {
-  expoThreadOutboxStorage,
-  flushThreadOutboxWrites,
-  threadOutboxWriteState,
-} from "./thread-outbox-storage";
 import { composerDraftEnvironmentId } from "../lib/composerAttachmentUploadQueue";
 
-const COMPOSER_DRAFTS_SCHEMA_VERSION = 2;
+const COMPOSER_DRAFTS_SCHEMA_VERSION = 1;
 const COMPOSER_DRAFTS_DIRECTORY = "composer-drafts";
 const COMPOSER_DRAFTS_FILE = "drafts.json";
 const PERSIST_DEBOUNCE_MS = 200;
-let composerMutationEpoch = 0;
 
 export const composerContextImportsAtom = Atom.make<Record<string, boolean>>({}).pipe(
   Atom.keepAlive,
@@ -83,35 +88,95 @@ export function setComposerContextImporting(draftKey: string, importing: boolean
   const next = { ...appAtomRegistry.get(composerContextImportsAtom) };
   if (importing) next[draftKey] = true;
   else delete next[draftKey];
-  composerMutationEpoch += 1;
   appAtomRegistry.set(composerContextImportsAtom, next);
 }
 
-let lastComposerSelection: { draftKey: string; text: string; start: number; end: number } | null =
-  null;
+interface ComposerDraftSelection {
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+}
 
-/** Retain the last focused caret while a picker or review sheet is open. */
+// Keyed by draft so a caret move in one composer neither replaces another draft's caret
+// nor notifies its readers. Kept alive so the caret survives the composer unmounting.
+const composerDraftSelectionAtom = Atom.family((_draftKey: string) =>
+  Atom.make<ComposerDraftSelection | null>(null).pipe(
+    Atom.keepAlive,
+    Atom.withLabel("mobile:composer-draft-selection"),
+  ),
+);
+const NO_COMPOSER_DRAFT_SELECTION_ATOM = Atom.make<ComposerDraftSelection | null>(null);
+
+// Never persisted. One counter across drafts, so an editor moved between drafts never
+// sees a later reset numbered below one it already applied.
+let lastComposerDraftReset = 0;
+const composerDraftResetAtom = Atom.family((_draftKey: string) =>
+  Atom.make(0).pipe(Atom.withLabel("mobile:composer-draft-reset")),
+);
+const NO_COMPOSER_DRAFT_RESET_ATOM = Atom.make(0);
+
+function nextComposerDraftReset(): number {
+  lastComposerDraftReset += 1;
+  return lastComposerDraftReset;
+}
+
+function markComposerDraftReset(draftKey: string): void {
+  appAtomRegistry.set(composerDraftResetAtom(draftKey), nextComposerDraftReset());
+}
+
+/**
+ * Raised when a draft's text is replaced outright (sent, discarded), or when the editor switches
+ * drafts. iOS editor events read it synchronously, so an edit the editor made before applying the
+ * reset cannot restore the text or land in the next draft. Android ignores it.
+ */
+export function useComposerDraftResetGeneration(draftKey: string | null): () => number {
+  const atom = draftKey === null ? NO_COMPOSER_DRAFT_RESET_ATOM : composerDraftResetAtom(draftKey);
+  // Subscribing re-renders the editor so it sends the reset even when the text did not change.
+  useAtomValue(atom);
+  // The editor stays mounted across drafts (remounting drops the keyboard), so a switch takes a
+  // fresh generation; the selected draft's own, possibly older, stamp would move it backwards.
+  const [selected, setSelected] = useState({ draftKey, generation: 0 });
+  if (selected.draftKey !== draftKey) {
+    setSelected({ draftKey, generation: nextComposerDraftReset() });
+  }
+  return () => Math.max(selected.generation, appAtomRegistry.get(atom));
+}
+
 export function rememberComposerDraftSelection(
   draftKey: string,
   text: string,
   selection: { start: number; end: number },
 ): void {
-  lastComposerSelection = { draftKey, text, ...selection };
+  appAtomRegistry.set(composerDraftSelectionAtom(draftKey), { text, ...selection });
 }
 
-/**
- * The caret an insert left behind, for the text it produced. Inserting a chip moves the caret
- * past it here; without reading this back the editor would restore the pre-insert offset and
- * leave the caret sitting before the chip the user just added.
- */
-export function readComposerDraftSelection(
+function matchingComposerDraftSelection(
+  selection: ComposerDraftSelection | null,
+  text: string,
+): { start: number; end: number } | null {
+  if (selection?.text !== text) return null;
+  return { start: selection.start, end: selection.end };
+}
+
+/** Read the post-chip-insertion selection or the editor restores the pre-insert caret before the chip. */
+function readComposerDraftSelection(
   draftKey: string,
   text: string,
 ): { start: number; end: number } | null {
-  if (lastComposerSelection?.draftKey !== draftKey || lastComposerSelection.text !== text) {
-    return null;
-  }
-  return { start: lastComposerSelection.start, end: lastComposerSelection.end };
+  return matchingComposerDraftSelection(
+    appAtomRegistry.get(composerDraftSelectionAtom(draftKey)),
+    text,
+  );
+}
+
+export function useComposerDraftSelection(
+  draftKey: string | null,
+  text: string,
+): { start: number; end: number } | null {
+  const selection = useAtomValue(
+    draftKey === null ? NO_COMPOSER_DRAFT_SELECTION_ATOM : composerDraftSelectionAtom(draftKey),
+  );
+  return draftKey === null ? null : matchingComposerDraftSelection(selection, text);
 }
 
 export interface ComposerDraftInsertion {
@@ -120,7 +185,6 @@ export interface ComposerDraftInsertion {
   readonly end: number;
 }
 
-/** Capture the paste target before any clipboard reads, downloads, or file writes. */
 export function captureComposerDraftInsertion(
   draftKey: string,
   selection?: { start: number; end: number },
@@ -133,16 +197,54 @@ export function captureComposerDraftInsertion(
   };
 }
 
+function mapCapturedRange(
+  captured: ComposerDraftInsertion,
+  text: string,
+): { start: number; end: number } | null {
+  if (captured.text === text) return captured;
+  // A replaced selection is not safe to delete after edits; only a caret follows them.
+  if (captured.start !== captured.end) return null;
+  const previous = captured.text;
+  const shared = Math.min(previous.length, text.length);
+  let prefix = 0;
+  while (prefix < shared && previous[prefix] === text[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < shared - prefix &&
+    previous[previous.length - 1 - suffix] === text[text.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  // Text typed at the caret lands after it, so the insertion stays before that text.
+  if (captured.start <= prefix) return captured;
+  if (captured.start < previous.length - suffix) return null;
+  const caret = captured.start + text.length - previous.length;
+  return { start: caret, end: caret };
+}
+
+/** Keep a caret after the insertion where it was, or the next keystroke lands before typed text. */
+function caretAfterInsertion(
+  draftKey: string,
+  previousText: string,
+  range: { start: number; end: number },
+  inserted: number,
+): { start: number; end: number } {
+  const caret = readComposerDraftSelection(draftKey, previousText);
+  if (caret && caret.start > range.end) {
+    const delta = range.start + inserted - range.end;
+    return { start: caret.start + delta, end: caret.end + delta };
+  }
+  return { start: range.start + inserted, end: range.start + inserted };
+}
+
 function contextInsertionRange(
   draftKey: string,
   draft: ComposerDraft,
   target?: ComposerDraftInsertion,
 ) {
-  const captured =
-    target ?? (lastComposerSelection?.draftKey === draftKey ? lastComposerSelection : null);
-  // Edits made during a file write must not be replaced using stale offsets. A changed
-  // draft receives the file at its end; moving only the caret preserves the captured range.
-  const selection = captured?.text === draft.text ? captured : null;
+  const captured = target ?? appAtomRegistry.get(composerDraftSelectionAtom(draftKey));
+  // Follow edits made during writes; append when an edit touched the captured range.
+  const selection = captured ? mapCapturedRange(captured, draft.text) : null;
   const start = Math.max(0, Math.min(selection?.start ?? draft.text.length, draft.text.length));
   return { start, end: Math.max(start, Math.min(selection?.end ?? start, draft.text.length)) };
 }
@@ -171,55 +273,46 @@ export function getComposerDraftAfterSelection(
   return draftWithoutInsertionSelection(draftKey, getComposerDraftSnapshot(draftKey), target);
 }
 
-function contextWithRejectedSource(
-  draft: ComposerDraft,
-  context: OrchestrationMessageContext | undefined,
-): OrchestrationMessageContext | undefined {
-  return draft.rejectedTurn === undefined
-    ? context
-    : mergeRejectedComposerContext(draft.rejectedTurn.message.context, context);
-}
-
 function withReferencedContextFiles(
   draft: ComposerDraft,
   text: string,
   context: OrchestrationMessageContext | undefined,
 ): ComposerDraft {
-  const nextContext = contextWithRejectedSource(draft, context);
-  const sourceIds = new Set(
-    draft.rejectedTurn?.message.attachments?.map((attachment) => attachment.id),
-  );
   const previousIds = new Set(
     draft.context?.records.flatMap((record) =>
       "attachmentId" in record ? [record.attachmentId] : [],
     ),
   );
   const retainedIds = new Set(
-    nextContext?.records.flatMap((record) =>
-      "attachmentId" in record ? [record.attachmentId] : [],
-    ),
+    context?.records.flatMap((record) => ("attachmentId" in record ? [record.attachmentId] : [])),
   );
+  const attachments = draft.attachments.filter(
+    (attachment) =>
+      attachment.type === "image" ||
+      !previousIds.has(attachment.id) ||
+      retainedIds.has(attachment.id),
+  );
+  // Keep the array identity on plain text edits so attachment readers see no change.
   return {
     ...draft,
     text,
-    context: nextContext,
-    attachments: draft.attachments.filter(
-      (attachment) =>
-        sourceIds.has(attachment.id) ||
-        attachment.type === "image" ||
-        !previousIds.has(attachment.id) ||
-        retainedIds.has(attachment.id),
-    ),
+    context,
+    attachments: attachments.length === draft.attachments.length ? draft.attachments : attachments,
   };
 }
+
+type ComposerDraftContextHistoryFiles = Map<
+  string,
+  { attachment: FileBackedComposerAttachment; release: () => void }
+>;
+// A native cut leaves its file only in undo history; a paste must still find it there.
+const contextHistoryFiles = new Set<ComposerDraftContextHistoryFiles>();
 
 /** Retains file bytes while native text undo can restore their references. */
 export function createComposerDraftContextHistory() {
   const restoreContext = createComposerContextHistory();
-  const files = new Map<
-    string,
-    { attachment: FileBackedComposerAttachment; release: () => void }
-  >();
+  const files: ComposerDraftContextHistoryFiles = new Map();
+  contextHistoryFiles.add(files);
   return {
     restore(text: string, draft: ComposerDraft) {
       for (const attachment of draft.attachments) {
@@ -254,7 +347,6 @@ export function createComposerDraftContextHistory() {
           return [];
         const saved = files.get(record.attachmentId)?.attachment;
         liveIds.add(record.attachmentId);
-        // Removing the file can release its old pending upload. Undo reuploads the retained bytes.
         return saved
           ? [{ ...saved, uploadedAttachmentId: undefined, uploadEnvironmentId: undefined }]
           : [];
@@ -264,6 +356,7 @@ export function createComposerDraftContextHistory() {
     dispose() {
       for (const file of files.values()) file.release();
       files.clear();
+      contextHistoryFiles.delete(files);
     },
   };
 }
@@ -272,13 +365,10 @@ export function setComposerDraftContext(
   draftKey: string,
   context: OrchestrationMessageContext | undefined,
 ): void {
-  updateComposerDrafts((current) => {
-    const draft = normalizeDraft(current[draftKey]);
-    return {
-      ...current,
-      [draftKey]: { ...draft, context: contextWithRejectedSource(draft, context) },
-    };
-  });
+  updateComposerDrafts((current) => ({
+    ...current,
+    [draftKey]: { ...normalizeDraft(current[draftKey]), context },
+  }));
 }
 
 export function insertComposerDraftContext(
@@ -321,6 +411,7 @@ function draftWithInsertedContext(
   draft: ComposerDraft,
   content: { text: string; context: OrchestrationMessageContext },
   target?: ComposerDraftInsertion,
+  maxContextRecords = COMPOSER_CONTEXT_MAX_RECORDS,
 ): ComposerDraft | null {
   const { start, end } = contextInsertionRange(draftKey, draft, target);
   const before = draft.text.slice(0, start);
@@ -329,17 +420,13 @@ function draftWithInsertedContext(
   const text = before + insertion + after;
   const records = new Map(draft.context?.records.map((record) => [record.contextId, record]));
   for (const record of content.context.records) records.set(record.contextId, record);
-  const context = contextWithRejectedSource(
-    draft,
-    referencedComposerContext(text, { version: 1, records: [...records.values()] }),
-  );
-  if ((context?.records.length ?? 0) > COMPOSER_CONTEXT_MAX_RECORDS) return null;
-  lastComposerSelection = {
+  const context = referencedComposerContext(text, { version: 1, records: [...records.values()] });
+  if ((context?.records.length ?? 0) > maxContextRecords) return null;
+  rememberComposerDraftSelection(
     draftKey,
     text,
-    start: start + insertion.length,
-    end: start + insertion.length,
-  };
+    caretAfterInsertion(draftKey, draft.text, { start, end }, insertion.length),
+  );
   return withReferencedContextFiles(draft, text, context);
 }
 
@@ -357,19 +444,7 @@ export class ComposerDraftPersistenceError extends Schema.TaggedError<ComposerDr
   }
 }
 
-const RejectedComposerDraftSourceSchema = Schema.Struct({
-  version: Schema.Literal(1),
-  environmentId: EnvironmentIdSchema,
-  threadId: ThreadId,
-  message: OrchestrationMessage,
-  refusal: WorkspaceTurnStartRefusalPayload,
-}).check(
-  Schema.makeFilter(
-    (source) => source.message.role === "user" && source.message.id === source.refusal.requestId,
-  ),
-);
-
-export type RejectedComposerDraftSource = typeof RejectedComposerDraftSourceSchema.Type;
+const isComposerDraftPersistenceError = Schema.is(ComposerDraftPersistenceError);
 
 export interface ComposerDraft {
   readonly text: string;
@@ -379,15 +454,10 @@ export interface ComposerDraft {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
+  /** `/clear` armed this draft: its next message starts a fresh provider session. */
+  readonly freshContext?: boolean;
   readonly workspaceSelection?: ComposerDraftWorkspaceSelection;
-  /**
-   * Set on new-task drafts only. The project is stored here rather than in
-   * the key so a project can hold any number of drafts and a draft can be
-   * retargeted to another project without changing identity.
-   */
   readonly project?: ComposerDraftProject;
-  /** Immutable provenance, never permission to upload or replay. */
-  readonly rejectedTurn?: RejectedComposerDraftSource;
 }
 
 export interface ComposerDraftProject {
@@ -408,11 +478,28 @@ export interface ComposerDraftWorkspaceSelection {
   readonly branch: string | null;
   readonly worktreePath: string | null;
   readonly startFromOrigin?: boolean;
+  readonly pullRequestReference?: string;
+  /**
+   * Local mode chosen before refs named the current branch. It is never cleared when refs load:
+   * a local task runs on the checkout, so the draft keeps following it (a later checkout change
+   * included) until the user picks a branch, rather than pinning the first name refs reported.
+   */
+  readonly followsCurrentCheckout?: boolean;
+  /**
+   * Tracked repositories a new worktree takes, by path. Absent until the user chooses, so the
+   * server's default applies.
+   */
+  readonly repositories?: ReadonlyArray<string>;
 }
 
 export type ComposerDraftSettingsUpdate = Pick<
   ComposerDraft,
-  "modelSelection" | "runtimeMode" | "interactionMode" | "workspaceSelection" | "project"
+  | "modelSelection"
+  | "runtimeMode"
+  | "interactionMode"
+  | "freshContext"
+  | "workspaceSelection"
+  | "project"
 >;
 
 const ComposerDraftWorkspaceSelectionSchema = Schema.Struct({
@@ -420,6 +507,9 @@ const ComposerDraftWorkspaceSelectionSchema = Schema.Struct({
   branch: Schema.NullOr(Schema.String),
   worktreePath: Schema.NullOr(Schema.String),
   startFromOrigin: Schema.optional(Schema.Boolean),
+  pullRequestReference: Schema.optional(Schema.String),
+  followsCurrentCheckout: Schema.optional(Schema.Boolean),
+  repositories: Schema.optional(Schema.Array(Schema.String)),
 });
 
 const ComposerDraftProjectSchema = Schema.Struct({
@@ -428,16 +518,13 @@ const ComposerDraftProjectSchema = Schema.Struct({
   createdAt: Schema.String,
 });
 
-// Recovery can merge two individually valid drafts beyond the send limit, just like
-// attachments. Keep every payload reloadable; send guards ask the user to trim the draft.
+// Recovery can exceed send limits; keep payloads reloadable and let send guards request trimming.
 const PersistedComposerContextSchema = Schema.Struct({
   version: Schema.Literal(1),
   records: ForwardCompatibleArray(ComposerContextRecord),
 });
 
 const ComposerDraftSchema = Schema.Struct({
-  // Version1 never granted recovery provenance.
-  rejectedTurn: Schema.optional(Schema.Never),
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -445,19 +532,21 @@ const ComposerDraftSchema = Schema.Struct({
   modelSelection: Schema.optional(ModelSelectionSchema),
   runtimeMode: Schema.optional(RuntimeModeSchema),
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
+  freshContext: Schema.optional(Schema.Boolean),
   workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
   project: Schema.optional(ComposerDraftProjectSchema),
 });
 
-const RecoveryComposerDraftSchema = Schema.Struct({
-  ...ComposerDraftSchema.fields,
-  rejectedTurn: Schema.optional(RejectedComposerDraftSourceSchema),
-});
-
 const PersistedComposerDraftsSchema = Schema.Struct({
-  schemaVersion: Schema.Literal(1),
+  schemaVersion: Schema.Literal(COMPOSER_DRAFTS_SCHEMA_VERSION),
   drafts: Schema.Record(Schema.String, ComposerDraftSchema),
   stickyModelSelection: Schema.optional(ModelSelectionSchema),
+  modelOptionMemory: Schema.optional(
+    Schema.Record(
+      Schema.String,
+      Schema.Record(Schema.String, Schema.Array(ProviderOptionSelectionSchema)),
+    ),
+  ),
   cloudAccountId: Schema.optional(Schema.String),
   signedOutDrafts: Schema.optional(
     Schema.Record(
@@ -470,49 +559,9 @@ const PersistedComposerDraftsSchema = Schema.Struct({
   ),
 });
 
-const decodeLegacyComposerDraftsDocument = Schema.decodeUnknownSync(PersistedComposerDraftsSchema);
-const decodeCurrentComposerDraftsDocument = Schema.decodeUnknownSync(
-  Schema.toType(
-    Schema.Struct({
-      ...PersistedComposerDraftsSchema.fields,
-      schemaVersion: Schema.Literal(COMPOSER_DRAFTS_SCHEMA_VERSION),
-      drafts: Schema.Record(Schema.String, RecoveryComposerDraftSchema),
-      signedOutDrafts: Schema.optional(
-        Schema.Record(
-          Schema.String,
-          Schema.Struct({
-            drafts: Schema.Record(Schema.String, RecoveryComposerDraftSchema),
-            queuedMessages: Schema.Array(QueuedThreadMessageSchema),
-          }),
-        ),
-      ),
-    }).check(
-      Schema.makeFilter((document) =>
-        [
-          document.drafts,
-          ...Object.values(document.signedOutDrafts ?? {}).map((saved) => saved.drafts),
-        ].every((drafts) =>
-          Object.entries(drafts).every(
-            ([key, draft]) =>
-              draft.rejectedTurn === undefined ||
-              (draft.project === undefined &&
-                key === `${draft.rejectedTurn.environmentId}:${draft.rejectedTurn.threadId}`),
-          ),
-        ),
-      ),
-    ),
-  ),
-  { onExcessProperty: "error" },
+const decodePersistedComposerDraftsDocument = Schema.decodeUnknownSync(
+  PersistedComposerDraftsSchema,
 );
-
-function decodePersistedComposerDraftsDocument(value: unknown) {
-  return typeof value === "object" &&
-    value !== null &&
-    "schemaVersion" in value &&
-    value.schemaVersion === 1
-    ? decodeLegacyComposerDraftsDocument(value)
-    : decodeCurrentComposerDraftsDocument(value);
-}
 
 const EMPTY_DRAFT: ComposerDraft = {
   text: "",
@@ -524,9 +573,28 @@ export const composerDraftsAtom = Atom.make<Record<string, ComposerDraft>>({}).p
   Atom.withLabel("mobile:composer-drafts"),
 );
 
+/**
+ * Whether persisted drafts have merged in. Hydration starts with the app's
+ * attachment upload worker; a failed load stays false until the next
+ * `ensureComposerDraftsLoaded` caller retries it.
+ */
+export const composerDraftsLoadedAtom = Atom.make(false).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("mobile:composer-drafts-loaded"),
+);
+
 export const stickyComposerModelSelectionAtom = Atom.make<ModelSelection | null>(null).pipe(
   Atom.keepAlive,
   Atom.withLabel("mobile:sticky-composer-model-selection"),
+);
+
+export type ModelOptionMemoryState = Readonly<
+  Record<string, Readonly<Record<string, ReadonlyArray<ProviderOptionSelection>>>>
+>;
+
+export const modelOptionMemoryAtom = Atom.make<ModelOptionMemoryState>({}).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("mobile:model-option-memory"),
 );
 
 interface SignedOutDrafts {
@@ -545,63 +613,18 @@ export const composerCloudDraftsAtom = Atom.make<ComposerCloudDraftState>({
 }).pipe(Atom.keepAlive);
 
 let loadPromise: Promise<void> | null = null;
-let draftsHydrated = false;
-const draftsChangedBeforeHydration = new Set<string>();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistRetryNeeded = false;
 const persistenceQueue = new SerializedAsyncQueue();
 
-function publishComposerDrafts(next: Record<string, ComposerDraft>): void {
-  composerMutationEpoch += 1;
-  appAtomRegistry.set(composerDraftsAtom, next);
-}
-
-function publishComposerCloudDrafts(next: ComposerCloudDraftState): void {
-  composerMutationEpoch += 1;
-  appAtomRegistry.set(composerCloudDraftsAtom, next);
-}
-
-export interface ComposerRecoveryTarget {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly draftKey: string;
-  readonly epoch: number;
-}
-
-/** Capture before asset acquisition; existing marked drafts are resolved at commit. */
-export function captureComposerRecoveryTarget(scope: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-}): ComposerRecoveryTarget | null {
-  const draftKey = scopedThreadKey(scope.environmentId, scope.threadId);
-  const draft = getComposerDraftSnapshot(draftKey);
-  if (
-    !draftsHydrated ||
-    appAtomRegistry.get(composerContextImportsAtom)[draftKey] ||
-    draft.project !== undefined ||
-    (!isEmptyDraft(draft) && draft.rejectedTurn === undefined)
-  )
-    return null;
-  return {
-    environmentId: scope.environmentId,
-    threadId: scope.threadId,
-    draftKey,
-    epoch: composerMutationEpoch,
-  };
-}
-
-export function isComposerRecoveryTargetCurrent(target: ComposerRecoveryTarget): boolean {
-  const current = captureComposerRecoveryTarget(target);
-  return current !== null && current.draftKey === target.draftKey && current.epoch === target.epoch;
-}
-
-/** Resets module-level state between test runs. */
 export function resetComposerDraftsLoadState(): void {
-  composerMutationEpoch += 1;
   loadPromise = null;
-  draftsHydrated = false;
-  draftsChangedBeforeHydration.clear();
+  appAtomRegistry.set(composerDraftsLoadedAtom, false);
   persistRetryNeeded = false;
+}
+
+function isImageDraftAttachment(attachment: DraftComposerAttachment): boolean {
+  return attachment.type === "image" || imageMimeType(attachment) !== null;
 }
 
 function attachmentContextRecord(
@@ -617,15 +640,16 @@ function attachmentContextRecord(
     mimeType: attachment.mimeType,
     sizeBytes: attachment.sizeBytes,
   };
-  // A picture picked through the document picker is typed as a plain file, but the
-  // record has to say what it is or no client will offer to open it as an image.
-  return attachment.type === "image" || imageMimeType(attachment) !== null
+  // Document pickers label images as files; promote the record so every client can open them as images.
+  return isImageDraftAttachment(attachment)
     ? { ...common, kind: "image" as const }
     : { ...common, kind: "file" as const };
 }
 
-/** Older drafts stored documents only in the attachment strip. Restore their missing chips. */
-function restoreMissingComposerFileReferences(draft: ComposerDraft): ComposerDraft {
+function restoreMissingComposerFileReferences(
+  draft: ComposerDraft,
+  attachments = draft.attachments,
+): ComposerDraft {
   const records = [...(draft.context?.records ?? [])];
   const usedIds = new Set<string>(records.map((record) => record.contextId));
   const referenced = new Set(
@@ -635,7 +659,7 @@ function restoreMissingComposerFileReferences(draft: ComposerDraft): ComposerDra
   );
   let text = draft.text;
   let changed = false;
-  for (const attachment of draft.attachments) {
+  for (const attachment of attachments) {
     if (
       attachment.type === "image" ||
       imageMimeType(attachment) !== null ||
@@ -685,27 +709,18 @@ export function isComposerDraftEmpty(draft: ComposerDraft): boolean {
   return isEmptyDraft(draft);
 }
 
-// The project stamp is identity, not content: a new-task draft with nothing
-// else in it is still empty and gets dropped like any other.
 function isEmptyDraft(draft: ComposerDraft): boolean {
   return (
-    draft.rejectedTurn === undefined &&
     draft.text.length === 0 &&
     draft.attachments.length === 0 &&
-    (draft.context?.records.length ?? 0) === 0 &&
-    (draft.importedShareIds?.length ?? 0) === 0 &&
     draft.modelSelection === undefined &&
     draft.runtimeMode === undefined &&
     draft.interactionMode === undefined &&
+    draft.freshContext !== true &&
     draft.workspaceSelection === undefined
   );
 }
 
-/**
- * Writes a draft back, dropping it once empty. A new-task draft keeps its
- * entry while the composer is bound to it (the project stamp is what the
- * composer binds to); the persist sweep still leaves empty ones off disk.
- */
 function withComposerDraft(
   current: Record<string, ComposerDraft>,
   draftKey: string,
@@ -721,18 +736,10 @@ function withComposerDraft(
 
 export { isNewTaskDraftKey, newTaskDraftKey } from "./new-task-draft-key";
 
-// Draft ids only need to be unique within this device's draft file. Deriving
-// them from time plus randomness keeps this module free of native imports,
-// which the persistence tests rely on.
 function newDraftId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/**
- * Project-keyed new-task drafts from earlier builds are rewritten on load into
- * id-keyed drafts with the project stamped in, so existing drafts survive the
- * switch to many-per-project.
- */
 export function migrateLegacyNewTaskDraft(
   key: string,
   draft: ComposerDraft,
@@ -759,6 +766,7 @@ export function migrateLegacyNewTaskDraft(
 export function decodePersistedComposerState(value: unknown): {
   readonly drafts: Record<string, ComposerDraft>;
   readonly stickyModelSelection: ModelSelection | null;
+  readonly modelOptionMemory: ModelOptionMemoryState;
   readonly cloudDrafts: ComposerCloudDraftState;
 } {
   const parsed = decodePersistedComposerDraftsDocument(value);
@@ -767,48 +775,36 @@ export function decodePersistedComposerState(value: unknown): {
     drafts: Object.fromEntries(
       Object.entries(parsed.drafts)
         .map(([key, draft]) =>
-          parsed.schemaVersion === 2
-            ? ([key, draft] as const)
-            : migrateLegacyNewTaskDraft(
-                key,
-                // Stale new-task drafts left on disk by builds before the
-                // model-precedence fix carry a bare modelSelection with no
-                // other selector settings. Strip it so the next compose pass
-                // re-resolves project → sticky → provider defaults. Drafts
-                // with runtime/interaction/workspace settings or actual text /
-                // attachments were deliberately configured and are left alone.
-                isNewTaskDraftKey(key) &&
-                  draft.modelSelection &&
-                  draft.text.length === 0 &&
-                  draft.attachments.length === 0 &&
-                  (draft.context?.records.length ?? 0) === 0 &&
-                  draft.runtimeMode === undefined &&
-                  draft.interactionMode === undefined &&
-                  draft.workspaceSelection === undefined
-                  ? { ...draft, modelSelection: undefined }
-                  : draft,
-                now,
-              ),
+          migrateLegacyNewTaskDraft(
+            key,
+            isNewTaskDraftKey(key) &&
+              draft.modelSelection &&
+              draft.text.length === 0 &&
+              draft.attachments.length === 0 &&
+              draft.runtimeMode === undefined &&
+              draft.interactionMode === undefined &&
+              draft.workspaceSelection === undefined
+              ? { ...draft, modelSelection: undefined }
+              : draft,
+            now,
+          ),
         )
-        // importedShareIds are share-import receipts: a contentless draft
-        // carrying one is not empty, or the same native share would be
-        // re-imported after restart.
-        .filter(([, draft]) => !isEmptyDraft(draft) || (draft.importedShareIds?.length ?? 0) > 0),
+        // Retain contentless drafts with import receipts to prevent re-importing native shares after restart.
+        .filter(([, draft]) => !isEmptyDraft(draft) || (draft.importedShareIds?.length ?? 0) > 0)
+        // Queued-edit sessions are memory-only; persisted drafts would outlive their run association and become unreachable.
+        .filter(([key]) => !isQueuedEditDraftKey(key)),
     ),
     stickyModelSelection: parsed.stickyModelSelection ?? null,
+    modelOptionMemory: parsed.modelOptionMemory ?? {},
     cloudDrafts: {
       accountId: parsed.cloudAccountId ?? null,
       signedOut: Object.fromEntries(
         Object.entries(parsed.signedOutDrafts ?? {}).map(([id, saved]) => [
           id,
           {
-            // Archived drafts come back through restoreCloudComposerDrafts
-            // without another decode, so they get the same key migration.
             drafts: Object.fromEntries(
               Object.entries(saved.drafts).map(([key, draft]) =>
-                parsed.schemaVersion === 2
-                  ? ([key, draft] as const)
-                  : migrateLegacyNewTaskDraft(key, draft, now),
+                migrateLegacyNewTaskDraft(key, draft, now),
               ),
             ),
             queuedMessages: saved.queuedMessages.map(decodeQueuedThreadMessage),
@@ -836,6 +832,7 @@ async function loadPersistedComposerState(): Promise<
       return {
         drafts: {},
         stickyModelSelection: null,
+        modelOptionMemory: {},
         cloudDrafts: { accountId: null, signedOut: {} },
       };
     }
@@ -853,42 +850,43 @@ async function loadPersistedComposerState(): Promise<
   }
 }
 
-function encodePersistedComposerState(drafts: Record<string, ComposerDraft>): string {
-  const stickyModelSelection = appAtomRegistry.get(stickyComposerModelSelectionAtom);
-  const cloudDrafts = appAtomRegistry.get(composerCloudDraftsAtom);
-  return JSON.stringify({
-    schemaVersion: COMPOSER_DRAFTS_SCHEMA_VERSION,
-    drafts: Object.fromEntries(Object.entries(drafts).filter(([, draft]) => !isEmptyDraft(draft))),
-    ...(stickyModelSelection ? { stickyModelSelection } : {}),
-    ...(cloudDrafts.accountId ? { cloudAccountId: cloudDrafts.accountId } : {}),
-    ...(Object.keys(cloudDrafts.signedOut).length > 0
-      ? {
-          signedOutDrafts: Object.fromEntries(
-            Object.entries(cloudDrafts.signedOut).map(([id, saved]) => [
-              id,
-              {
-                drafts: saved.drafts,
-                queuedMessages: saved.queuedMessages.map(encodeQueuedThreadMessage),
-              },
-            ]),
-          ),
-        }
-      : {}),
-  });
-}
-
-async function writePersistedComposerState(): Promise<void> {
+async function writePersistedComposerState(
+  drafts: Record<string, ComposerDraft>,
+  stickyModelSelection: ModelSelection | null,
+  cloudDrafts = appAtomRegistry.get(composerCloudDraftsAtom),
+): Promise<void> {
   let operation: ComposerDraftPersistenceError["operation"] = "open";
   try {
     const file = await getComposerDraftsFile();
-    const write = await prepareAtomicFileWriter(file);
-    // Capture after all asynchronous preparation. An older queued snapshot must
-    // never overwrite edits, deletions or a recovery committed while it waited.
-    const drafts = appAtomRegistry.get(composerDraftsAtom);
     operation = "encode";
-    const encoded = encodePersistedComposerState(drafts);
+    const nonEmptyDrafts = Object.fromEntries(
+      Object.entries(drafts).filter(([, draft]) => !isEmptyDraft(draft)),
+    );
+    const document = {
+      schemaVersion: COMPOSER_DRAFTS_SCHEMA_VERSION,
+      drafts: nonEmptyDrafts,
+      ...(stickyModelSelection ? { stickyModelSelection } : {}),
+      ...(Object.keys(appAtomRegistry.get(modelOptionMemoryAtom)).length > 0
+        ? { modelOptionMemory: appAtomRegistry.get(modelOptionMemoryAtom) }
+        : {}),
+      ...(cloudDrafts.accountId ? { cloudAccountId: cloudDrafts.accountId } : {}),
+      ...(Object.keys(cloudDrafts.signedOut).length > 0
+        ? {
+            signedOutDrafts: Object.fromEntries(
+              Object.entries(cloudDrafts.signedOut).map(([id, saved]) => [
+                id,
+                {
+                  drafts: saved.drafts,
+                  queuedMessages: saved.queuedMessages.map(encodeQueuedThreadMessage),
+                },
+              ]),
+            ),
+          }
+        : {}),
+    } as const;
+    const encoded = JSON.stringify(document);
     operation = "write";
-    write(encoded);
+    await writeFileAtomically(file, encoded);
   } catch (cause) {
     throw new ComposerDraftPersistenceError({
       operation,
@@ -899,271 +897,34 @@ async function writePersistedComposerState(): Promise<void> {
   }
 }
 
-export class ComposerDraftRecoveryError extends Schema.TaggedError<ComposerDraftRecoveryError>()(
-  "ComposerDraftRecoveryError",
-  { reason: Schema.Literals(["source-scope", "attachments"]) },
-) {}
-
-const decodeRecoveryDraft = Schema.decodeUnknownSync(Schema.toType(RecoveryComposerDraftSchema), {
-  onExcessProperty: "error",
-});
-
-/** The caller authenticates source and owns downloaded files; this grants no delivery authority. */
-export async function commitRejectedComposerDraft(input: {
-  readonly target: ComposerRecoveryTarget;
-  readonly source: RejectedComposerDraftSource;
-  readonly attachments: ReadonlyArray<DraftComposerAttachment>;
-  readonly isCurrent: () => boolean;
-}): Promise<"recovered" | "existing" | "changed"> {
-  const target = { ...input.target };
-  // Detach source and editable content before the first await.
-  const recovered = decodeRecoveryDraft(
-    JSON.parse(
-      JSON.stringify({
-        text: input.source.message.text,
-        context: input.source.message.context,
-        attachments: input.attachments,
-        rejectedTurn: input.source,
-      }),
-    ),
-  );
-  const source = recovered.rejectedTurn;
-  if (
-    source === undefined ||
-    source.environmentId !== target.environmentId ||
-    source.threadId !== target.threadId ||
-    target.draftKey !== scopedThreadKey(target.environmentId, target.threadId)
-  )
-    throw new ComposerDraftRecoveryError({ reason: "source-scope" });
-  const originals = source.message.attachments ?? [];
-  if (
-    originals.length !== recovered.attachments.length ||
-    new Set(originals.map((attachment) => attachment.id)).size !== originals.length ||
-    !recovered.attachments.every((attachment, index) => {
-      const original = originals[index];
-      return (
-        original !== undefined &&
-        attachment.type === original.type &&
-        attachment.id === original.id &&
-        attachment.name === original.name &&
-        attachment.mimeType === original.mimeType &&
-        attachment.sizeBytes === original.sizeBytes &&
-        stableStringify({ source: attachment.source }) ===
-          stableStringify({ source: "source" in original ? original.source : undefined }) &&
-        attachment.fileUri !== undefined &&
-        attachment.uploadedAttachmentId === undefined &&
-        attachment.uploadEnvironmentId === undefined
-      );
-    })
-  )
-    throw new ComposerDraftRecoveryError({ reason: "attachments" });
-
-  return persistenceQueue.run(async () => {
-    await waitForComposerDraftsLoaded();
-    let operation: ComposerDraftPersistenceError["operation"] = "open";
-    try {
-      const write = await prepareAtomicFileWriter(await getComposerDraftsFile());
-      if (!input.isCurrent() || appAtomRegistry.get(composerContextImportsAtom)[target.draftKey]) {
-        return "changed";
-      }
-      const current = appAtomRegistry.get(composerDraftsAtom);
-      const existing = current[target.draftKey];
-      if (existing?.project !== undefined) return "changed";
-      if (existing?.rejectedTurn !== undefined) {
-        return stableStringify(existing.rejectedTurn) === stableStringify(source)
-          ? "existing"
-          : "changed";
-      }
-      if (!isComposerRecoveryTargetCurrent(target)) return "changed";
-      const next = { ...current, [target.draftKey]: recovered };
-      operation = "encode";
-      const encoded = encodePersistedComposerState(next);
-      decodeCurrentComposerDraftsDocument(JSON.parse(encoded));
-      operation = "write";
-      const result = write(
-        encoded,
-        () => input.isCurrent() && isComposerRecoveryTargetCurrent(target),
-      );
-      if (result === "cancelled") return "changed";
-      // No await may separate the successful rename from publication.
-      publishComposerDrafts(next);
-      return "recovered";
-    } catch (cause) {
-      throw new ComposerDraftPersistenceError({
-        operation,
-        directory: COMPOSER_DRAFTS_DIRECTORY,
-        fileName: COMPOSER_DRAFTS_FILE,
-        cause,
-      });
-    }
-  });
-}
-
-/** End an explicitly submitted/discarded recovery, never an ordinary edit-clear. */
-export async function completeRejectedComposerSend(input: {
-  readonly target: ComposerRecoveryTarget;
-  readonly expected: ComposerDraft;
-  readonly ownerCurrent: () => boolean;
-}): Promise<"cleared" | "changed"> {
-  const target = { ...input.target };
-  const expected = { ...input.expected };
-  const { ownerCurrent } = input;
-  if (expected.rejectedTurn === undefined) return "changed";
-  return persistenceQueue.run(async () => {
-    await waitForComposerDraftsLoaded();
-    let operation: ComposerDraftPersistenceError["operation"] = "open";
-    try {
-      const write = await prepareAtomicFileWriter(await getComposerDraftsFile());
-      const canClear = () =>
-        ownerCurrent() &&
-        isComposerRecoveryTargetCurrent(target) &&
-        sameComposerDraftState(expected, getComposerDraftSnapshot(target.draftKey));
-      if (!canClear()) return "changed";
-      const current = appAtomRegistry.get(composerDraftsAtom);
-      const { rejectedTurn: _source, ...unmarked } = expected;
-      const next = clearComposerDraftContentState(
-        { ...current, [target.draftKey]: unmarked },
-        target.draftKey,
-      );
-      operation = "encode";
-      const encoded = encodePersistedComposerState(next);
-      decodeCurrentComposerDraftsDocument(JSON.parse(encoded));
-      operation = "write";
-      if (write(encoded, canClear) === "cancelled") return "changed";
-      publishComposerDrafts(next);
-      scheduleUnusedComposerAttachmentCleanup(expected.attachments);
-      return "cleared";
-    } catch (cause) {
-      throw new ComposerDraftPersistenceError({
-        operation,
-        directory: COMPOSER_DRAFTS_DIRECTORY,
-        fileName: COMPOSER_DRAFTS_FILE,
-        cause,
-      });
-    }
-  });
-}
-
-/**
- * Lands any debounced or in-flight draft write before the JS runtime is torn
- * down (app update restart), so the freshest draft state survives it. A write
- * failure propagates so the caller can decide whether the restart may proceed.
- */
+/** Propagates write failures so callers can decide whether to restart. */
 export async function flushComposerDrafts(): Promise<void> {
-  // Never land a pre-hydration snapshot: persisted state must merge into the
-  // atoms first, or this write would clobber disk with partial data.
+  // Hydrate before writing or partial atom state would clobber persisted drafts.
   ensureComposerDraftsLoaded();
   if (loadPromise !== null) {
     await loadPromise;
   }
-  // An edit during an awaited write schedules another debounced write, so
-  // keep landing snapshots until no debounce is pending after a queue drain.
+  // Edits during writes schedule more debounces; drain until none remain.
   do {
     while (persistTimer !== null || persistRetryNeeded) {
       if (persistTimer !== null) clearTimeout(persistTimer);
       persistTimer = null;
       persistRetryNeeded = false;
       try {
-        await persistenceQueue.run(writePersistedComposerState);
+        await persistenceQueue.run(() =>
+          writePersistedComposerState(
+            appAtomRegistry.get(composerDraftsAtom),
+            appAtomRegistry.get(stickyComposerModelSelectionAtom),
+          ),
+        );
       } catch (error) {
         persistRetryNeeded = true;
         throw error;
       }
     }
-    // Draining also waits for an already-fired debounce whose write is still
-    // gated behind its own hydration await inside the queue.
+    // Draining includes fired debounce writes still awaiting hydration inside the queue.
     await persistenceQueue.run(() => Promise.resolve());
   } while (persistTimer !== null || persistRetryNeeded);
-}
-
-/** Transfer a failed marked submission's ownership, without merging its old text back. */
-export async function releaseRejectedComposerAdmission(input: {
-  readonly draftKey: string;
-  readonly source: RejectedComposerDraftSource;
-  readonly content: Pick<ComposerDraft, "context" | "attachments">;
-  readonly ownerCurrent: () => boolean;
-  readonly releaseAfterHandback: () => boolean;
-}): Promise<"released" | "retained"> {
-  const { draftKey, ownerCurrent, releaseAfterHandback } = input;
-  if (draftKey !== scopedThreadKey(input.source.environmentId, input.source.threadId)) {
-    return "retained";
-  }
-  const source = stableStringify(input.source);
-  const attachments = input.content.attachments.map((attachment) => stableStringify(attachment));
-  const records = (input.content.context?.records ?? []).map((record) => stableStringify(record));
-  try {
-    await flushComposerDrafts();
-    return await persistenceQueue.run(async () => {
-      const epoch = composerMutationEpoch;
-      const current = getComposerDraftSnapshot(draftKey);
-      if (!ownerCurrent() || stableStringify(current.rejectedTurn) !== source) return "retained";
-      const persisted = (await loadPersistedComposerState()).drafts[draftKey];
-      if (
-        !ownerCurrent() ||
-        epoch !== composerMutationEpoch ||
-        persisted === undefined ||
-        stableStringify(persisted) !== stableStringify(current)
-      )
-        return "retained";
-      const ownedAttachments = new Set(
-        persisted.attachments.map((attachment) => stableStringify(attachment)),
-      );
-      const ownedRecords = new Set(
-        [
-          ...(persisted.rejectedTurn?.message.context?.records ?? []),
-          ...(persisted.context?.records ?? []),
-        ].map((record) => stableStringify(record)),
-      );
-      if (
-        !attachments.every((attachment) => ownedAttachments.has(attachment)) ||
-        !records.every((record) => ownedRecords.has(record))
-      )
-        return "retained";
-      // No await between the durable/live ownership proof and this exact admission's release.
-      return releaseAfterHandback() ? "released" : "retained";
-    });
-  } catch (error) {
-    if (error instanceof ComposerDraftPersistenceError) return "retained";
-    throw error;
-  }
-}
-
-/** Read through the writer queue without restoring stale disk content into live drafts. */
-export async function persistedComposerAttachmentOwnership(
-  attachments: ReadonlyArray<DraftComposerAttachment>,
-): Promise<"referenced" | "unreferenced" | "unknown"> {
-  const keys = new Set(
-    attachments.flatMap((attachment) =>
-      attachment.fileUri === undefined
-        ? []
-        : [composerAttachmentFileReferenceKey(attachment.fileUri)],
-    ),
-  );
-  if (keys.size === 0) return "unreferenced";
-  return persistenceQueue.run(async () => {
-    try {
-      const persisted = await loadPersistedComposerState();
-      const owners = [
-        ...Object.values(persisted.drafts),
-        ...Object.values(persisted.cloudDrafts.signedOut).flatMap((saved) => [
-          ...Object.values(saved.drafts),
-          ...saved.queuedMessages,
-        ]),
-      ];
-      return owners.some((owner) =>
-        owner.attachments.some(
-          (attachment) =>
-            attachment.fileUri !== undefined &&
-            keys.has(composerAttachmentFileReferenceKey(attachment.fileUri)),
-        ),
-      )
-        ? "referenced"
-        : "unreferenced";
-    } catch (error) {
-      if (error instanceof ComposerDraftPersistenceError) return "unknown";
-      throw error;
-    }
-  });
 }
 
 function signedOutAttachmentOwners() {
@@ -1173,8 +934,8 @@ function signedOutAttachmentOwners() {
   ]);
 }
 
-/** Clipboard fragments can refer to a local file that has not finished uploading yet. */
 export function findLocalComposerClipboardAttachment(
+  knownEnvironmentIds: Iterable<EnvironmentId>,
   environmentId: EnvironmentId,
   id: string,
 ): DraftComposerAttachment | undefined {
@@ -1182,20 +943,31 @@ export function findLocalComposerClipboardAttachment(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
   ).flat();
   for (const [key, draft] of Object.entries(appAtomRegistry.get(composerDraftsAtom))) {
-    if (composerDraftEnvironmentId(key, queuedMessages, draft) !== environmentId) continue;
+    if (
+      composerDraftEnvironmentId(key, knownEnvironmentIds, queuedMessages, draft) !== environmentId
+    )
+      continue;
     const attachment = draft.attachments.find((entry) => entry.id === id);
     if (attachment) return attachment;
   }
-  return queuedMessages
+  const queued = queuedMessages
     .filter((message) => message.environmentId === environmentId)
     .flatMap((message) => message.attachments)
     .find((attachment) => attachment.id === id);
+  if (queued) return queued;
+  for (const files of contextHistoryFiles) {
+    for (const { attachment } of files.values()) {
+      if (
+        attachment.id === id ||
+        (attachment.uploadEnvironmentId === environmentId && attachment.uploadedAttachmentId === id)
+      )
+        return attachment;
+    }
+  }
+  return undefined;
 }
 
-function isComposerAttachmentFileReferenced(
-  fileUri: string,
-  recordOwners: ReadonlyArray<Pick<ComposerDraft, "attachments">>,
-): boolean {
+function isComposerAttachmentFileReferenced(fileUri: string): boolean {
   if (isComposerAttachmentFileRetained(fileUri)) {
     return true;
   }
@@ -1204,14 +976,7 @@ function isComposerAttachmentFileReferenced(
   const queuedMessages = Object.values(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
   ).flat();
-  const optimistic = appAtomRegistry.get(optimisticThreadOutboxOwnersAtom);
-  return [
-    ...drafts,
-    ...queuedMessages,
-    ...recordOwners,
-    ...optimistic,
-    ...signedOutAttachmentOwners(),
-  ].some((owner) =>
+  return [...drafts, ...queuedMessages, ...signedOutAttachmentOwners()].some((owner) =>
     owner.attachments.some(
       (attachment) =>
         attachment.fileUri !== undefined &&
@@ -1223,20 +988,12 @@ function isComposerAttachmentFileReferenced(
 function isComposerAttachmentUploadReferenced(
   environmentId: EnvironmentId,
   attachmentId: string,
-  recordOwners: ReadonlyArray<Pick<ComposerDraft, "attachments">>,
 ): boolean {
   const drafts = Object.values(appAtomRegistry.get(composerDraftsAtom));
   const queuedMessages = Object.values(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
   ).flat();
-  const optimistic = appAtomRegistry.get(optimisticThreadOutboxOwnersAtom);
-  return [
-    ...drafts,
-    ...queuedMessages,
-    ...recordOwners,
-    ...optimistic,
-    ...signedOutAttachmentOwners(),
-  ].some((owner) =>
+  return [...drafts, ...queuedMessages, ...signedOutAttachmentOwners()].some((owner) =>
     owner.attachments.some(
       (attachment) =>
         attachment.uploadEnvironmentId === environmentId &&
@@ -1269,42 +1026,19 @@ export async function releaseUnusedComposerAttachmentFiles(
     return;
   }
 
-  // Persisted drafts must hydrate before the reference scan. On a cold start
-  // the atom is still empty, and every file a persisted draft owns would look
-  // unused. Hydrate before flushing so a pending pre-hydration write cannot
-  // land an incomplete snapshot either.
+  // Hydrate before scanning references; cold-start atoms would otherwise mark owned files unused.
   await waitForComposerDraftsLoaded();
   await flushComposerDrafts();
   if (!(await threadOutboxManager.load())) {
-    // An unreadable outbox store must not look like an empty queue: deleting
-    // now would take bytes a persisted queued message still needs. Skip the
-    // sweep; the next one retries hydration.
+    // Unreadable outbox stores may still own files; do not treat them as empty.
     return;
   }
   await flushThreadOutbox();
-  await flushThreadOutboxWrites();
-  const initialWriteState = threadOutboxWriteState();
-  if (initialWriteState.pending) return;
-  const inventoryUnchanged = (): boolean => {
-    const current = threadOutboxWriteState();
-    return !current.pending && current.revision === initialWriteState.revision;
-  };
-  let recordOwners: ReadonlyArray<Pick<ComposerDraft, "attachments">>;
-  try {
-    const loaded = await expoThreadOutboxStorage.loadRecords();
-    if (loaded.errors.length > 0 || !inventoryUnchanged()) return;
-    recordOwners = loaded.records.flatMap(ownedThreadOutboxPayloads);
-  } catch (error) {
-    console.warn("[composer-attachments] could not verify durable outbox ownership", error);
-    return;
-  }
 
-  const allFilesReferenced = [...candidates].every((fileUri) =>
-    isComposerAttachmentFileReferenced(fileUri, recordOwners),
-  );
+  const allFilesReferenced = [...candidates].every(isComposerAttachmentFileReferenced);
   const allUploadsReferenced = [...uploadCandidates].every(([environmentId, attachmentIds]) =>
     [...attachmentIds].every((attachmentId) =>
-      isComposerAttachmentUploadReferenced(environmentId, attachmentId, recordOwners),
+      isComposerAttachmentUploadReferenced(environmentId, attachmentId),
     ),
   );
   if (allFilesReferenced && allUploadsReferenced) {
@@ -1331,11 +1065,9 @@ export async function releaseUnusedComposerAttachmentFiles(
 
   const { removePersistedComposerAttachmentFile } = await import("../lib/composerImages");
   for (const fileUri of candidates) {
-    if (!inventoryUnchanged()) return;
-    // Re-check ownership immediately before each deletion: a restore or edit
-    // can re-own a file after an earlier scan decided it was unused.
+    // Re-check immediately before deletion; restores or edits can acquire ownership after scanning.
     if (
-      isComposerAttachmentFileReferenced(fileUri, recordOwners) ||
+      isComposerAttachmentFileReferenced(fileUri) ||
       incomingShareFileUris.has(composerAttachmentFileReferenceKey(fileUri))
     ) {
       continue;
@@ -1347,18 +1079,13 @@ export async function releaseUnusedComposerAttachmentFiles(
     const { releasePendingAttachmentUploads } = await import("../lib/attachmentUpload");
     for (const [environmentId, attachmentIds] of uploadCandidates) {
       for (const attachmentId of attachmentIds) {
-        if (!inventoryUnchanged()) return;
-        // A different draft or queued message can reuse the same pending
-        // upload with another local URI. Re-check the server-side ownership
-        // key immediately before deletion.
-        if (isComposerAttachmentUploadReferenced(environmentId, attachmentId, recordOwners)) {
+        if (isComposerAttachmentUploadReferenced(environmentId, attachmentId)) {
           continue;
         }
         try {
           await releasePendingAttachmentUploads(environmentId, [attachmentId]);
         } catch (error) {
-          // The server expires stale pending uploads. Local discard must still
-          // complete when the environment is disconnected or deletion fails.
+          // The server expires pending uploads; local discard must survive disconnection or deletion failure.
           console.warn("[composer-attachments] could not remove pending upload", {
             environmentId,
             attachmentId,
@@ -1386,34 +1113,29 @@ export function scheduleUnusedComposerAttachmentCleanup(
   });
 }
 
-/** Keeps a native preview or upload readable until it finishes, then retries ownership cleanup. */
-export function retainComposerAttachmentFileForPreview(
-  attachment: FileBackedComposerAttachment,
-): () => void {
-  return retainComposerAttachmentFile(attachment.fileUri, () => {
-    scheduleUnusedComposerAttachmentCleanup([attachment]);
-  });
-}
+registerComposerAttachmentUnusedHandler((attachment) => {
+  scheduleUnusedComposerAttachmentCleanup([attachment]);
+});
 
-function schedulePersistComposerState(): void {
+export function schedulePersistComposerState(): void {
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
   }
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    // The write enters the serialization queue before waiting on hydration,
-    // so flushComposerDrafts' queue drain cannot resolve ahead of it.
+    // Enqueue before awaiting hydration so flushComposerDrafts cannot drain ahead of this write.
     void persistenceQueue.run(async () => {
       try {
         await waitForComposerDraftsLoaded();
-        await writePersistedComposerState();
+        await writePersistedComposerState(
+          appAtomRegistry.get(composerDraftsAtom),
+          appAtomRegistry.get(stickyComposerModelSelectionAtom),
+        );
         persistRetryNeeded = false;
       } catch (error) {
-        // A failed debounce has no timer left. A later final flush must retry
-        // these edits after persisted ownership can be read safely.
+        // Failed debounces leave no timer; final flush must retry after reading persisted ownership.
         persistRetryNeeded = true;
         console.warn("[composer-drafts] failed to persist drafts", error);
-        // Draft persistence is best-effort; in-memory drafts still keep working.
       }
     });
   }, PERSIST_DEBOUNCE_MS);
@@ -1424,15 +1146,11 @@ export function ensureComposerDraftsLoaded(): void {
     return;
   }
   const loading = loadPersistedComposerState().then((persisted) => {
-    publishComposerCloudDrafts(persisted.cloudDrafts);
+    appAtomRegistry.set(composerCloudDraftsAtom, persisted.cloudDrafts);
     if (Object.keys(persisted.drafts).length > 0) {
       const current = appAtomRegistry.get(composerDraftsAtom);
-      publishComposerDrafts({
-        ...Object.fromEntries(
-          Object.entries(persisted.drafts).filter(
-            ([key]) => !draftsChangedBeforeHydration.has(key),
-          ),
-        ),
+      appAtomRegistry.set(composerDraftsAtom, {
+        ...persisted.drafts,
         ...current,
       });
     }
@@ -1440,20 +1158,28 @@ export function ensureComposerDraftsLoaded(): void {
       persisted.stickyModelSelection !== null &&
       appAtomRegistry.get(stickyComposerModelSelectionAtom) === null
     ) {
-      composerMutationEpoch += 1;
       appAtomRegistry.set(stickyComposerModelSelectionAtom, persisted.stickyModelSelection);
     }
-    draftsHydrated = true;
-    draftsChangedBeforeHydration.clear();
+    if (Object.keys(persisted.modelOptionMemory).length > 0) {
+      const current = appAtomRegistry.get(modelOptionMemoryAtom);
+      appAtomRegistry.set(modelOptionMemoryAtom, {
+        ...persisted.modelOptionMemory,
+        ...Object.fromEntries(
+          Object.entries(current).map(([instanceId, models]) => [
+            instanceId,
+            { ...persisted.modelOptionMemory[instanceId], ...models },
+          ]),
+        ),
+      });
+    }
+    appAtomRegistry.set(composerDraftsLoadedAtom, true);
   });
   loadPromise = loading;
-  // Handle fire-and-forget hook loads without swallowing failures from the
-  // write and cleanup callers that await this same promise. A later call retries.
   void loading.catch((cause) => {
     if (loadPromise === loading) loadPromise = null;
     console.warn(
       "[composer-drafts] failed to hydrate drafts",
-      cause instanceof ComposerDraftPersistenceError
+      isComposerDraftPersistenceError(cause)
         ? cause
         : new ComposerDraftPersistenceError({
             operation: "hydrate",
@@ -1465,7 +1191,6 @@ export function ensureComposerDraftsLoaded(): void {
   });
 }
 
-/** Wait until persisted drafts have been merged into the in-memory composer state. */
 export async function waitForComposerDraftsLoaded(): Promise<void> {
   ensureComposerDraftsLoaded();
   if (loadPromise !== null) {
@@ -1478,57 +1203,40 @@ export async function getComposerCloudAccountId(): Promise<string | null> {
   return appAtomRegistry.get(composerCloudDraftsAtom).accountId;
 }
 
-/** Save an account's local work before its relay environments are removed. */
 export async function archiveCloudComposerDrafts(
   accountId: string | null,
   environmentIds: ReadonlySet<EnvironmentId>,
+  knownEnvironmentIds: Iterable<EnvironmentId>,
 ): Promise<void> {
   await waitForComposerDraftsLoaded();
-  if (!(await threadOutboxManager.load())) throw new Error("Could not preserve queued messages.");
+  if (!(await threadOutboxManager.load()))
+    throw new Error(m(msg("Could not preserve queued messages.")));
   await flushThreadOutbox();
   const cloud = appAtomRegistry.get(composerCloudDraftsAtom);
   const owner = accountId ?? cloud.accountId;
   if (owner === null) return;
   const queued = Object.values(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
-  )
-    .flat()
-    .filter((message) => {
-      const record = threadOutboxManager.recordFor(message);
-      return record !== null && record.ownerAccountId === owner;
-    });
-  await threadOutboxManager.authority.parkAccount(owner, environmentIds);
+  ).flat();
   const current = appAtomRegistry.get(composerDraftsAtom);
   const remaining = { ...current };
   const savedDrafts = { ...cloud.signedOut[owner]?.drafts };
   for (const [key, draft] of Object.entries(current)) {
-    if (
-      key.startsWith("pending-task:") &&
-      !queued.some((message) => pendingTaskDraftKey(message) === key) &&
-      threadOutboxManager.authority
-        .knownRecords()
-        .filter((record) => `pending-task:${record.storageIdentity.messageId}` === key).length !== 1
-    )
-      continue;
-    const environmentId = composerDraftEnvironmentId(key, queued, draft);
+    const environmentId = composerDraftEnvironmentId(key, knownEnvironmentIds, queued, draft);
     if (environmentId !== null && environmentIds.has(environmentId)) {
       savedDrafts[key] = draft;
       delete remaining[key];
     }
   }
   const savedMessages = new Map(
-    (cloud.signedOut[owner]?.queuedMessages ?? []).map((message) => [
-      threadOutboxStorageIdentity(message),
-      message,
-    ]),
+    (cloud.signedOut[owner]?.queuedMessages ?? []).map((message) => [message.messageId, message]),
   );
   for (const message of queued) {
-    if (environmentIds.has(message.environmentId))
-      savedMessages.set(threadOutboxStorageIdentity(message), message);
+    if (environmentIds.has(message.environmentId)) savedMessages.set(message.messageId, message);
   }
-  publishComposerCloudDrafts({
-    // Keep the owner through removal. A crash or failed cleanup can retry it
-    // on cold start before a different account activates.
+  appAtomRegistry.set(composerDraftsAtom, remaining);
+  appAtomRegistry.set(composerCloudDraftsAtom, {
+    // Retain the owner through removal so cold-start cleanup can retry before another account activates.
     accountId: owner,
     signedOut: {
       ...cloud.signedOut,
@@ -1537,38 +1245,15 @@ export async function archiveCloudComposerDrafts(
   });
   schedulePersistComposerState();
   await flushComposerDrafts();
-  // The archive owns these exact snapshots durably before removing live copies.
-  updateComposerDrafts((latest) => {
-    const next = { ...latest };
-    for (const [key, draft] of Object.entries(current)) {
-      if (!(key in remaining) && latest[key] === draft) delete next[key];
-    }
-    return next;
-  });
-  await flushComposerDrafts();
 }
 
-function sameDraftAttachmentContent(
+function sameDraftAttachmentIds(
   left: ReadonlyArray<DraftComposerAttachment>,
   right: ReadonlyArray<DraftComposerAttachment>,
 ): boolean {
   return (
     left.length === right.length &&
-    left.every((attachment, index) => {
-      const other = right[index];
-      if (other === undefined) return false;
-      const {
-        uploadedAttachmentId: _leftUpload,
-        uploadEnvironmentId: _leftEnvironment,
-        ...leftContent
-      } = attachment;
-      const {
-        uploadedAttachmentId: _rightUpload,
-        uploadEnvironmentId: _rightEnvironment,
-        ...rightContent
-      } = other;
-      return stableStringify(leftContent) === stableStringify(rightContent);
-    })
+    left.every((attachment, index) => attachment.id === right[index]?.id)
   );
 }
 
@@ -1583,28 +1268,25 @@ export async function removeDeliveredCloudQueuedMessage(
   for (const [accountId, saved] of Object.entries(signedOut)) {
     const archived = saved.queuedMessages.find(
       (candidate) =>
-        threadOutboxStorageIdentity(candidate) === threadOutboxStorageIdentity(message),
+        candidate.environmentId === message.environmentId &&
+        candidate.messageId === message.messageId,
     );
     if (
       !archived ||
-      archived.environmentId !== message.environmentId ||
       archived.commandId !== message.commandId ||
       archived.threadId !== message.threadId ||
       archived.text !== message.text ||
-      !sameDraftAttachmentContent(archived.attachments, message.attachments)
+      !sameDraftAttachmentIds(archived.attachments, message.attachments)
     )
       continue;
-    // Upload ids may change during preparation; user edits must remain recoverable.
     if (
-      stableStringify([
-        archived.context,
+      JSON.stringify([
         archived.modelSelection,
         archived.runtimeMode,
         archived.interactionMode,
         archived.creation,
       ]) !==
-      stableStringify([
-        message.context,
+      JSON.stringify([
         message.modelSelection,
         message.runtimeMode,
         message.interactionMode,
@@ -1612,28 +1294,12 @@ export async function removeDeliveredCloudQueuedMessage(
       ])
     )
       continue;
-    const scopedEditorKey = pendingTaskDraftKey(message);
-    const editorKey =
-      saved.drafts[scopedEditorKey] === undefined
-        ? `pending-task:${message.messageId}`
-        : scopedEditorKey;
+    const editorKey = `pending-task:${message.messageId}`;
     const editor = saved.drafts[editorKey];
     if (
       editor &&
-      editorKey !== scopedEditorKey &&
-      (threadOutboxManager.authority
-        .knownRecords()
-        .filter((record) => record.storageIdentity.messageId === message.messageId).length > 1 ||
-        saved.queuedMessages.some(
-          (candidate) => candidate !== archived && candidate.messageId === message.messageId,
-        ))
-    )
-      continue;
-    if (
-      editor &&
       (editor.text !== message.text ||
-        stableStringify(editor.context) !== stableStringify(message.context) ||
-        !sameDraftAttachmentContent(editor.attachments, message.attachments) ||
+        !sameDraftAttachmentIds(editor.attachments, message.attachments) ||
         (editor.modelSelection !== undefined &&
           JSON.stringify(editor.modelSelection) !== JSON.stringify(message.modelSelection)) ||
         (editor.runtimeMode !== undefined && editor.runtimeMode !== message.runtimeMode) ||
@@ -1643,8 +1309,12 @@ export async function removeDeliveredCloudQueuedMessage(
           (editor.workspaceSelection.mode !== message.creation?.workspaceMode ||
             editor.workspaceSelection.branch !== message.creation?.branch ||
             editor.workspaceSelection.worktreePath !== message.creation?.worktreePath ||
+            editor.workspaceSelection.pullRequestReference !==
+              message.creation?.pullRequestReference ||
             (editor.workspaceSelection.startFromOrigin ?? false) !==
-              (message.creation?.startFromOrigin ?? false))))
+              (message.creation?.startFromOrigin ?? false) ||
+            JSON.stringify(editor.workspaceSelection.repositories) !==
+              JSON.stringify(message.creation?.repositories))))
     )
       continue;
     const drafts = { ...saved.drafts };
@@ -1656,29 +1326,31 @@ export async function removeDeliveredCloudQueuedMessage(
     changed = true;
   }
   if (!changed) return;
-  publishComposerCloudDrafts({ ...cloud, signedOut });
+  appAtomRegistry.set(composerCloudDraftsAtom, { ...cloud, signedOut });
   schedulePersistComposerState();
   try {
     await flushComposerDrafts();
   } catch (error) {
-    // The live outbox can still remove this acknowledged message. Keep the
-    // archive update pending so a later successful flush lands it too.
+    // Keep archive updates pending after failure; live outbox removal can still require a later successful flush.
     schedulePersistComposerState();
     throw error;
   }
 }
 
-/** Restores only this account, before its connections can deliver queued turns. */
 export async function restoreCloudComposerDrafts(accountId: string): Promise<void> {
   await waitForComposerDraftsLoaded();
   const cloud = appAtomRegistry.get(composerCloudDraftsAtom);
   const saved = cloud.signedOut[accountId];
-  const conflicts: QueuedThreadMessage[] = [];
-  if (!(await threadOutboxManager.load())) throw new Error("Could not restore queued messages.");
   if (saved) {
+    if (!(await threadOutboxManager.load()))
+      throw new Error(m(msg("Could not restore queued messages.")));
     for (const message of saved.queuedMessages) {
-      const result = await threadOutboxManager.authority.reconcileArchived(accountId, message);
-      if (result.status === "conflict") conflicts.push(message);
+      const alreadyQueued = Object.values(
+        appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+      )
+        .flat()
+        .some((current) => current.messageId === message.messageId);
+      if (!alreadyQueued) await threadOutboxManager.enqueue(message);
     }
     updateComposerDrafts((current) => {
       const restored = { ...current };
@@ -1712,24 +1384,9 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
       return restored;
     });
   }
-  // Placement restoration also applies when no composer archive survived.
-  const environments = new Set(
-    threadOutboxManager.authority
-      .knownRecords()
-      .filter((record) => record.archivedFor === accountId)
-      .map((record) => record.transport.environmentId),
-  );
-  await threadOutboxManager.authority.restoreAccount(accountId, environments);
-  await flushComposerDrafts();
-  const latestCloud = appAtomRegistry.get(composerCloudDraftsAtom);
-  const signedOut = { ...latestCloud.signedOut };
-  // Only the exact, fully reconciled snapshot may be removed. Another archive
-  // write during an await is not part of this restore's deletion authority.
-  if (saved && latestCloud.signedOut[accountId] === saved) {
-    if (conflicts.length === 0) delete signedOut[accountId];
-    else signedOut[accountId] = { drafts: saved.drafts, queuedMessages: conflicts };
-  }
-  publishComposerCloudDrafts({ accountId, signedOut });
+  const signedOut = { ...cloud.signedOut };
+  delete signedOut[accountId];
+  appAtomRegistry.set(composerCloudDraftsAtom, { accountId, signedOut });
   schedulePersistComposerState();
   await flushComposerDrafts();
 }
@@ -1740,22 +1397,13 @@ function updateComposerDrafts(
   const current = appAtomRegistry.get(composerDraftsAtom);
   const next = update(current);
   if (next === current) {
-    composerMutationEpoch += 1;
     return;
   }
-  // An edited then cleared key is absent from `next`, but still overrides disk.
-  // Keep that intent across failed reads until hydration actually succeeds.
-  if (!draftsHydrated) {
-    for (const key of new Set([...Object.keys(current), ...Object.keys(next)])) {
-      if (current[key] !== next[key]) draftsChangedBeforeHydration.add(key);
-    }
-  }
-  publishComposerDrafts(next);
+  appAtomRegistry.set(composerDraftsAtom, next);
   schedulePersistComposerState();
 }
 
 export function setStickyComposerModelSelection(modelSelection: ModelSelection): void {
-  composerMutationEpoch += 1;
   appAtomRegistry.set(stickyComposerModelSelectionAtom, modelSelection);
   schedulePersistComposerState();
 }
@@ -1780,11 +1428,9 @@ export function insertComposerDraftText(
   const draft = getComposerDraftSnapshot(draftKey);
   const { start, end } = contextInsertionRange(draftKey, draft, target);
   const text = draft.text.slice(0, start) + value + draft.text.slice(end);
+  const caret = caretAfterInsertion(draftKey, draft.text, { start, end }, value.length);
   setComposerDraftText(draftKey, text);
-  rememberComposerDraftSelection(draftKey, text, {
-    start: start + value.length,
-    end: start + value.length,
-  });
+  rememberComposerDraftSelection(draftKey, text, caret);
 }
 
 export function appendComposerDraftText(draftKey: string, value: string): void {
@@ -1800,53 +1446,95 @@ export function appendComposerDraftText(draftKey: string, value: string): void {
   });
 }
 
+// Pasted images all share one name, so an image's bytes decide whether it is a repeat.
+function isSameAttachment(a: DraftComposerAttachment, b: DraftComposerAttachment): boolean {
+  if (a.mimeType !== b.mimeType || a.sizeBytes !== b.sizeBytes || a.name !== b.name) return false;
+  if (a.type !== "image" || b.type !== "image") return true;
+  if (a.contentDigest !== undefined && b.contentDigest !== undefined) {
+    return a.contentDigest === b.contentDigest;
+  }
+  return a.dataUrl === b.dataUrl && a.fileUri === b.fileUri;
+}
+
 /**
- * Appends attachments to a draft, capped at the send limit against the draft's
- * live state (callers may have counted before an await; the picker can race
- * concurrent adds). Overflowed file attachments are released. Returns how many
- * were rejected. Restore paths pass allowOverflow so a failed send never drops
- * the message's own attachments.
+ * Restore puts back attachments after failed sends, so it skips the duplicate check and the caps.
+ * Returns how many attachments the caps rejected.
  */
 export function appendComposerDraftAttachments(
   draftKey: string,
-  attachments: ReadonlyArray<DraftComposerAttachment>,
+  incoming: ReadonlyArray<DraftComposerAttachment>,
   options?: {
-    readonly allowOverflow?: boolean;
+    readonly restore?: boolean;
     readonly appendReference?: boolean;
+    readonly skipImageReferencesWithoutText?: boolean;
     readonly insertion?: ComposerDraftInsertion;
     readonly maxAttachments?: number;
   },
 ): number {
-  if (attachments.length === 0) {
+  if (incoming.length === 0) {
     return 0;
   }
   let rejected: ReadonlyArray<DraftComposerAttachment> = [];
   let removed: ReadonlyArray<DraftComposerAttachment> = [];
+  let duplicates: ReadonlyArray<DraftComposerAttachment> = [];
   updateComposerDrafts((current) => {
     const existing = normalizeDraft(current[draftKey]);
-    const retained = options?.appendReference
-      ? draftWithoutInsertionSelection(draftKey, existing, options.insertion)
-      : existing;
-    const remaining = options?.allowOverflow
-      ? attachments.length
-      : Math.max(
-          0,
-          Math.min(
-            PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-            options?.maxAttachments ?? PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-          ) - retained.attachments.length,
-        );
-    const contextCapacity = options?.appendReference
-      ? Math.max(0, COMPOSER_CONTEXT_MAX_RECORDS - (retained.context?.records.length ?? 0))
-      : attachments.length;
-    const accepted = attachments.slice(0, Math.min(remaining, contextCapacity));
-    rejected = attachments.slice(accepted.length);
+    const skipImageReferences =
+      options?.skipImageReferencesWithoutText === true &&
+      replaceComposerContextReferences(existing.text, () => "").trim().length === 0;
+    const needsReference = (attachment: DraftComposerAttachment) =>
+      options?.appendReference === true &&
+      !(skipImageReferences && isImageDraftAttachment(attachment));
+    const plan = (retained: ComposerDraft, allowReferences: boolean) => {
+      const seen = [...retained.attachments];
+      const unique = options?.restore
+        ? incoming
+        : incoming.filter((attachment) => {
+            if (seen.some((other) => isSameAttachment(other, attachment))) return false;
+            seen.push(attachment);
+            return true;
+          });
+      if (options?.restore) {
+        return { unique, accepted: unique };
+      }
+      let slots = Math.max(
+        0,
+        Math.min(
+          PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+          options?.maxAttachments ?? PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+        ) - retained.attachments.length,
+      );
+      let contextSlots = allowReferences
+        ? Math.max(0, COMPOSER_CONTEXT_MAX_RECORDS - (retained.context?.records.length ?? 0))
+        : 0;
+      const accepted: DraftComposerAttachment[] = [];
+      for (const attachment of unique) {
+        if (slots === 0) break;
+        if (needsReference(attachment)) {
+          if (contextSlots === 0) continue;
+          contextSlots -= 1;
+        }
+        slots -= 1;
+        accepted.push(attachment);
+      }
+      return { unique, accepted };
+    };
+    let planned = incoming.some(needsReference)
+      ? plan(draftWithoutInsertionSelection(draftKey, existing, options?.insertion), true)
+      : undefined;
+    if (!planned?.accepted.some(needsReference)) {
+      planned = plan(existing, false);
+    }
+    const { unique: attachments, accepted } = planned;
+    duplicates = incoming.filter((attachment) => !attachments.includes(attachment));
+    rejected = attachments.filter((attachment) => !accepted.includes(attachment));
     if (accepted.length === 0) {
       return current;
     }
     let draft = { ...existing, attachments: [...existing.attachments, ...accepted] };
-    if (options?.appendReference) {
-      const records = accepted.map((attachment) => attachmentContextRecord(attachment));
+    const referenced = accepted.filter(needsReference);
+    if (referenced.length > 0) {
+      const records = referenced.map((attachment) => attachmentContextRecord(attachment));
       const inserted = draftWithInsertedContext(
         draftKey,
         draft,
@@ -1855,6 +1543,7 @@ export function appendComposerDraftAttachments(
           context: { version: 1, records },
         },
         options?.insertion,
+        options?.restore ? Infinity : COMPOSER_CONTEXT_MAX_RECORDS,
       );
       if (!inserted) {
         rejected = attachments;
@@ -1870,7 +1559,7 @@ export function appendComposerDraftAttachments(
       [draftKey]: draft,
     };
   });
-  scheduleUnusedComposerAttachmentCleanup([...rejected, ...removed]);
+  scheduleUnusedComposerAttachmentCleanup([...rejected, ...removed, ...duplicates]);
   return rejected.length;
 }
 
@@ -1879,22 +1568,9 @@ export function replaceComposerDraftAttachments(
   attachments: ReadonlyArray<DraftComposerAttachment>,
 ): void {
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
-  let retainedIds = new Set(attachments.map((attachment) => attachment.id));
+  const retainedIds = new Set(attachments.map((attachment) => attachment.id));
   updateComposerDrafts((current) => {
     const existing = normalizeDraft(current[draftKey]);
-    const sourceIds = new Set(
-      existing.rejectedTurn?.message.attachments?.map((attachment) => attachment.id),
-    );
-    const nextAttachments =
-      existing.rejectedTurn === undefined
-        ? attachments
-        : [
-            ...existing.attachments.filter((attachment) => sourceIds.has(attachment.id)),
-            ...attachments.filter((attachment) => !sourceIds.has(attachment.id)),
-          ];
-    retainedIds = new Set(nextAttachments.map((attachment) => attachment.id));
-    // An attachment that is no longer here must take its chip and context record with it, or
-    // the draft keeps a reference pointing at a file it no longer holds.
     const droppedContextIds = new Set(
       existing.context?.records
         .filter((record) => "attachmentId" in record && !retainedIds.has(record.attachmentId))
@@ -1906,11 +1582,8 @@ export function replaceComposerDraftAttachments(
     const draft = {
       ...existing,
       text,
-      context: contextWithRejectedSource(
-        existing,
-        referencedComposerContext(text, existing.context),
-      ),
-      attachments: nextAttachments,
+      context: referencedComposerContext(text, existing.context),
+      attachments,
     };
     return withComposerDraft(current, draftKey, draft);
   });
@@ -1923,11 +1596,6 @@ export function removeComposerDraftAttachment(draftKey: string, imageId: string)
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
   updateComposerDrafts((current) => {
     const existing = normalizeDraft(current[draftKey]);
-    if (
-      existing.rejectedTurn?.message.attachments?.some((attachment) => attachment.id === imageId)
-    ) {
-      return current;
-    }
     const removedIds = new Set(
       existing.context?.records
         .filter((record) => "attachmentId" in record && record.attachmentId === imageId)
@@ -1939,10 +1607,7 @@ export function removeComposerDraftAttachment(draftKey: string, imageId: string)
     const draft = {
       ...existing,
       text,
-      context: contextWithRejectedSource(
-        existing,
-        referencedComposerContext(text, existing.context),
-      ),
+      context: referencedComposerContext(text, existing.context),
       attachments: existing.attachments.filter((image) => image.id !== imageId),
     };
     return withComposerDraft(current, draftKey, draft);
@@ -1952,7 +1617,6 @@ export function removeComposerDraftAttachment(draftKey: string, imageId: string)
   );
 }
 
-/** Stamps a finished upload without overwriting text, removals, or newer attachments. */
 export function setComposerDraftAttachmentUpload(
   draftKey: string,
   attachment: DraftComposerAttachment,
@@ -2000,6 +1664,95 @@ export function updateComposerDraftSettings(
   });
 }
 
+/** Lets the thread's model show again once the server accepted this exact pick. */
+export function releaseComposerDraftModelSelection(
+  draftKey: string,
+  modelSelection: ModelSelection,
+): void {
+  updateComposerDrafts((current) => {
+    const existing = current[draftKey];
+    // A newer pick, even of the same model, is still waiting for its own reply.
+    if (existing?.modelSelection !== modelSelection) return current;
+    const { modelSelection: _modelSelection, ...draft } = existing;
+    return withComposerDraft(current, draftKey, draft);
+  });
+}
+
+export function setFreshSessionPending(draftKey: string, pending: boolean): void {
+  if ((getComposerDraftSnapshot(draftKey).freshContext === true) === pending) return;
+  updateComposerDraftSettings(draftKey, { freshContext: pending ? true : undefined });
+}
+
+export function isFreshSessionPending(draftKey: string): boolean {
+  return getComposerDraftSnapshot(draftKey).freshContext === true;
+}
+
+export function subscribeComposerDraftModelReconciliation(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly threadRefsAtom: Atom.Atom<ReadonlyArray<ScopedThreadRef>>;
+  readonly threadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>;
+  readonly shellStateAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentShellState, unknown>>;
+  readonly pendingThreadIdsAtom: (environmentId: EnvironmentId) => Atom.Atom<ReadonlySet<ThreadId>>;
+}): () => void {
+  const draftsAtom = Atom.make(appAtomRegistry.get(composerDraftsAtom));
+  const unsubscribeDrafts = appAtomRegistry.subscribe(composerDraftsAtom, (drafts) =>
+    input.registry.set(draftsAtom, drafts),
+  );
+  const threadKeysAtom = Atom.map(
+    input.threadRefsAtom,
+    (refs) => new Set(refs.map(scopedThreadKey)),
+  );
+  const matchesAtom = Atom.make((get) => {
+    const threadKeys = get(threadKeysAtom);
+    const matches: Array<readonly [string, ComposerDraft]> = [];
+    for (const [key, draft] of Object.entries(get(draftsAtom))) {
+      if (!draft.modelSelection || isNewTaskDraftKey(key) || isQueuedEditDraftKey(key)) continue;
+      const ref = parseScopedThreadKey(key);
+      if (!ref || !threadKeys.has(key)) continue;
+      const thread = get(input.threadShellAtom(ref));
+      if (!thread || !draftModelPickMatchesThread(draft.modelSelection, thread.modelSelection))
+        continue;
+      // The pick can match an old model while an earlier pick in flight still replaces it.
+      if (get(input.pendingThreadIdsAtom(ref.environmentId)).has(ref.threadId)) continue;
+      // Status and selection must come from the same emission; derived atoms can update apart.
+      const shell = AsyncResult.getOrElse(get(input.shellStateAtom(ref.environmentId)), () => null);
+      if (shell?.status !== "live") continue;
+      const authoritativeThread = Option.getOrNull(shell.snapshot)?.threads.find(
+        (candidate) => candidate.id === ref.threadId,
+      );
+      if (
+        authoritativeThread &&
+        draftModelPickMatchesThread(draft.modelSelection, authoritativeThread.modelSelection)
+      ) {
+        matches.push([key, draft]);
+      }
+    }
+    return matches;
+  });
+  const unsubscribeMatches = input.registry.subscribe(
+    matchesAtom,
+    (matches) => {
+      if (matches.length === 0) return;
+      updateComposerDrafts((current) => {
+        let next = current;
+        for (const [key, matchedDraft] of matches) {
+          if (next[key] !== matchedDraft) continue;
+          const { modelSelection: _modelSelection, ...draft } = matchedDraft;
+          next = withComposerDraft(next, key, draft);
+        }
+        return next;
+      });
+    },
+    { immediate: true },
+  );
+  return () => {
+    unsubscribeMatches();
+    unsubscribeDrafts();
+  };
+}
+
 export function clearComposerDraftContentState(
   current: Record<string, ComposerDraft>,
   draftKey: string,
@@ -2012,9 +1765,6 @@ export function clearComposerDraftContentState(
   if (!existing) {
     return current;
   }
-  // Clearing content is the "this draft is done" moment (sent, queued, or
-  // discarded), so the project stamp goes too and an otherwise-empty new-task
-  // draft leaves the store rather than lingering as a blank row.
   const {
     importedShareIds: _importedShareIds,
     context: _context,
@@ -2071,8 +1821,6 @@ function mergeComposerDraftText(existing: string, incoming: string): string {
   if (existing.length === 0) {
     return incoming;
   }
-  // Import retries are possible after an interrupted native handoff. Keep the
-  // operation idempotent when the same shared text is already present.
   if (existing === incoming || existing.endsWith(`\n\n${incoming}`)) {
     return existing;
   }
@@ -2107,24 +1855,12 @@ export function mergeComposerDraftContentState(
     attachmentIds.add(attachment.id);
     return true;
   });
-  const attachments =
-    existing.rejectedTurn === undefined
-      ? [...existing.attachments, ...incomingAttachments].slice(
-          0,
-          PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-        )
-      : [
-          ...existing.attachments,
-          ...incomingAttachments.slice(
-            0,
-            Math.max(0, PROVIDER_SEND_TURN_MAX_ATTACHMENTS - existing.attachments.length),
-          ),
-        ];
-  const text = mergeComposerDraftText(existing.text, content.text);
-  const context = contextWithRejectedSource(
-    existing,
-    mergeReferencedComposerContext(text, existing.context, content.context),
+  const attachments = [...existing.attachments, ...incomingAttachments].slice(
+    0,
+    PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   );
+  const text = mergeComposerDraftText(existing.text, content.text);
+  const context = mergeReferencedComposerContext(text, existing.context, content.context);
   const importedShareIds = content.sourceShareId
     ? [...(existing.importedShareIds ?? []), content.sourceShareId]
     : existing.importedShareIds;
@@ -2138,20 +1874,24 @@ export function mergeComposerDraftContentState(
   }
   return {
     ...current,
-    [draftKey]: {
-      ...existing,
-      text,
-      attachments,
-      context,
-      ...(importedShareIds ? { importedShareIds } : {}),
-    },
+    // The composer shows non-image files only as inline chips, so a shared file
+    // merged without one would be attached but invisible until sent. Other
+    // merges carry their own text, and appending chips to it would defeat
+    // mergeComposerDraftText's duplicate check on a retried merge.
+    [draftKey]: restoreMissingComposerFileReferences(
+      {
+        ...existing,
+        text,
+        attachments,
+        context,
+        ...(importedShareIds ? { importedShareIds } : {}),
+      },
+      content.sourceShareId ? attachments.slice(existing.attachments.length) : [],
+    ),
   };
 }
 
-/**
- * Atomically moves an incoming share into a project-scoped composer draft.
- * The durable write happens before the share inbox item can be acknowledged.
- */
+/** Persists before the share inbox item can be acknowledged. */
 export async function mergeComposerDraftContent(
   draftKey: string,
   content: ComposerDraftContent,
@@ -2176,38 +1916,14 @@ export async function mergeComposerDraftContent(
     (attachment) =>
       !currentAttachmentIds.has(attachment.id) && !nextAttachmentIds.has(attachment.id),
   ).length;
-  // Publish the content and its import receipt together before the filesystem
-  // await. Typing during persistence then builds on the receipt-bearing state,
-  // and its debounced write is serialized after this transaction.
+  // Publish content and receipt before awaiting disk; concurrent typing then preserves the receipt in later serialized writes.
   if (next !== current) {
-    publishComposerDrafts(next);
+    appAtomRegistry.set(composerDraftsAtom, next);
   }
-  await persistenceQueue.run(writePersistedComposerState);
-  return { skippedAttachmentCount };
-}
-
-/** Restores the exact content/settings captured before an interrupted import. */
-export async function restoreComposerDraftSnapshot(
-  draftKey: string,
-  snapshot: ComposerDraft,
-  canRestore: () => boolean = () => true,
-): Promise<void> {
-  ensureComposerDraftsLoaded();
-  if (loadPromise !== null) {
-    await loadPromise;
-  }
-  if (!canRestore()) return;
-  if (persistTimer !== null) {
-    clearTimeout(persistTimer);
-    persistTimer = null;
-  }
-  const next = restoreComposerDraftSnapshotState(
-    appAtomRegistry.get(composerDraftsAtom),
-    draftKey,
-    snapshot,
+  await persistenceQueue.run(() =>
+    writePersistedComposerState(next, appAtomRegistry.get(stickyComposerModelSelectionAtom)),
   );
-  publishComposerDrafts(next);
-  await persistenceQueue.run(writePersistedComposerState);
+  return { skippedAttachmentCount };
 }
 
 export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): boolean {
@@ -2219,19 +1935,12 @@ export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): bool
     a.modelSelection === b.modelSelection &&
     a.runtimeMode === b.runtimeMode &&
     a.interactionMode === b.interactionMode &&
-    a.workspaceSelection === b.workspaceSelection &&
-    a.project === b.project &&
-    a.rejectedTurn === b.rejectedTurn
+    a.freshContext === b.freshContext &&
+    a.workspaceSelection === b.workspaceSelection
   );
 }
 
-/**
- * Undoes an abandoned mergeComposerDraftContent. When the draft is untouched
- * since `merged` (the state captured right after the merge), the pre-merge
- * snapshot comes back exactly. When the user edited the draft during the
- * merge's awaits, only what the merge inserted (the appended text and the new
- * attachments) is taken back out, so the user's edits survive the rollback.
- */
+/** Restore untouched drafts exactly; after concurrent edits, remove only merged text and attachments. */
 export function undoComposerDraftMergeState(
   current: Record<string, ComposerDraft>,
   draftKey: string,
@@ -2251,10 +1960,13 @@ export function undoComposerDraftMergeState(
       .filter((attachment) => !snapshotAttachmentIds.has(attachment.id))
       .map((attachment) => attachment.id),
   );
-  // A setting still holding the merge's value is the merge's doing: restore
-  // the snapshot's. One the user changed since the merge stays theirs.
   const undoSetting = <
-    K extends "modelSelection" | "runtimeMode" | "interactionMode" | "workspaceSelection",
+    K extends
+      | "modelSelection"
+      | "runtimeMode"
+      | "interactionMode"
+      | "freshContext"
+      | "workspaceSelection",
   >(
     key: K,
   ): ComposerDraft[K] => (existing[key] === merged[key] ? snapshot[key] : existing[key]);
@@ -2267,19 +1979,19 @@ export function undoComposerDraftMergeState(
   const draft = {
     ...existing,
     text,
-    context: contextWithRejectedSource(existing, referencedComposerContext(text, existing.context)),
+    context: referencedComposerContext(text, existing.context),
     attachments: existing.attachments.filter(
       (attachment) => !insertedAttachmentIds.has(attachment.id),
     ),
     modelSelection: undoSetting("modelSelection"),
     runtimeMode: undoSetting("runtimeMode"),
     interactionMode: undoSetting("interactionMode"),
+    freshContext: undoSetting("freshContext"),
     workspaceSelection: undoSetting("workspaceSelection"),
   };
   return withComposerDraft(current, draftKey, draft);
 }
 
-/** Applies undoComposerDraftMergeState and lands it durably. */
 export async function undoComposerDraftMerge(
   draftKey: string,
   snapshot: ComposerDraft,
@@ -2299,8 +2011,10 @@ export async function undoComposerDraftMerge(
     snapshot,
     merged,
   );
-  publishComposerDrafts(next);
-  await persistenceQueue.run(writePersistedComposerState);
+  appAtomRegistry.set(composerDraftsAtom, next);
+  await persistenceQueue.run(() =>
+    writePersistedComposerState(next, appAtomRegistry.get(stickyComposerModelSelectionAtom)),
+  );
 }
 
 export function clearComposerDraftContent(
@@ -2308,19 +2022,12 @@ export function clearComposerDraftContent(
   options?: {
     readonly clearModelSelection?: boolean;
     readonly clearWorkspaceSelection?: boolean;
-    // Send clears the draft while the durable outbox write is still in
-    // flight. Sweeping then would race the write: a failed enqueue rolls the
-    // message out of the queue mid-sweep and its files get deleted right
-    // before the failure handler restores them. The sender re-schedules
-    // cleanup once the write settles.
+    // Defer sweeping during enqueue; rollback can briefly remove ownership before restoring attachments.
     readonly deferAttachmentCleanup?: boolean;
   },
 ): void {
-  if (!draftsHydrated) {
-    draftsChangedBeforeHydration.add(draftKey);
-    schedulePersistComposerState();
-  }
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
+  markComposerDraftReset(draftKey);
   updateComposerDrafts((current) => clearComposerDraftContentState(current, draftKey, options));
   if (!options?.deferAttachmentCleanup) {
     scheduleUnusedComposerAttachmentCleanup(previousAttachments);
@@ -2331,10 +2038,8 @@ export function clearComposerDraft(
   draftKey: string,
   options?: { readonly deferAttachmentCleanup?: boolean },
 ): void {
-  if (!draftsHydrated) {
-    draftsChangedBeforeHydration.add(draftKey);
-    schedulePersistComposerState();
-  }
+  abortComposerDraftOperations(draftKey);
+  markComposerDraftReset(draftKey);
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
   updateComposerDrafts((current) => {
     if (!current[draftKey]) {
@@ -2362,12 +2067,6 @@ export function removeComposerDraftsForEnvironment(
   );
 }
 
-/**
- * Mints a new-task draft for a project. The entry is published immediately so
- * the composer can bind to its key before the user types; it stays out of the
- * list until it has content, and the empty-draft sweep drops it on persist if
- * nothing is ever written.
- */
 export function createNewTaskDraft(project: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -2385,14 +2084,10 @@ export function createNewTaskDraft(project: {
   return draftKey;
 }
 
-/**
- * Points an existing new-task draft at a different project, keeping its
- * content and identity. Workspace selection is project-specific (branch,
- * worktree), so it is cleared; model and mode choices carry over.
- */
 export function retargetNewTaskDraft(
   draftKey: string,
   project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
+  options?: { readonly keepPullRequestWorkspace?: boolean },
 ): void {
   updateComposerDrafts((current) => {
     const existing = current[draftKey];
@@ -2404,11 +2099,13 @@ export function retargetNewTaskDraft(
     ) {
       return current;
     }
-    const { workspaceSelection: _workspaceSelection, ...retained } = normalizeDraft(existing);
-    // Pending uploads live on one server. Crossing environments keeps the
-    // local bytes (the upload worker re-sends them to the new environment)
-    // but drops the old stamp, so it cannot pin the source environment's
-    // pending upload alive from the moved draft.
+    const { workspaceSelection, ...retained } = normalizeDraft(existing);
+    // The PR checkout is recreated on the target machine, so only the old local path is dropped.
+    const keptWorkspaceSelection =
+      options?.keepPullRequestWorkspace && workspaceSelection?.pullRequestReference !== undefined
+        ? { ...workspaceSelection, worktreePath: null }
+        : undefined;
+    // Keep bytes across environment moves but drop server-specific upload stamps.
     const attachments = retained.attachments.map((attachment) =>
       attachment.uploadEnvironmentId !== undefined &&
       attachment.uploadEnvironmentId !== project.environmentId
@@ -2419,6 +2116,7 @@ export function retargetNewTaskDraft(
       ...current,
       [draftKey]: {
         ...retained,
+        ...(keptWorkspaceSelection ? { workspaceSelection: keptWorkspaceSelection } : {}),
         attachments,
         project: {
           environmentId: project.environmentId,
@@ -2430,7 +2128,19 @@ export function retargetNewTaskDraft(
   });
 }
 
-/** New-task drafts for a project, newest first. */
+/** Retargets a saved draft after loading. Returns false if absent or cancelled before the write. */
+export async function retargetSavedNewTaskDraft(
+  draftKey: string,
+  project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
+  signal?: AbortSignal,
+): Promise<boolean> {
+  await waitForComposerDraftsLoaded();
+  if (signal?.aborted || appAtomRegistry.get(composerDraftsAtom)[draftKey] === undefined)
+    return false;
+  retargetNewTaskDraft(draftKey, project);
+  return true;
+}
+
 export function findNewTaskDraftKeys(
   drafts: Readonly<Record<string, ComposerDraft>>,
   project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
@@ -2459,26 +2169,123 @@ export async function clearComposerDraftsEnvironment(environmentId: EnvironmentI
   const removedAttachments = Object.entries(current)
     .filter(([draftKey]) => next[draftKey] === undefined)
     .flatMap(([, draft]) => draft.attachments);
+  // Keys with no stored draft yet (an empty thread composer) can still have a pick running.
+  const environmentPrefix = `${environmentId}:`;
+  abortComposerDraftOperationsWhere(
+    (draftKey) =>
+      draftKey.startsWith(environmentPrefix) ||
+      (current[draftKey] !== undefined && next[draftKey] === undefined),
+  );
 
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  publishComposerDrafts(next);
-  await persistenceQueue.run(writePersistedComposerState);
+  appAtomRegistry.set(composerDraftsAtom, next);
+  await persistenceQueue.run(() =>
+    writePersistedComposerState(next, appAtomRegistry.get(stickyComposerModelSelectionAtom)),
+  );
   await releaseUnusedComposerAttachmentFiles(removedAttachments);
 }
 
-export function useComposerDraft(draftKey: string | null): ComposerDraft {
-  const drafts = useAtomValue(composerDraftsAtom);
+const composerDraftAtom = Atom.family((draftKey: string) =>
+  Atom.make((get) => get(composerDraftsAtom)[draftKey] ?? EMPTY_DRAFT),
+);
+const EMPTY_DRAFT_ATOM = Atom.make(EMPTY_DRAFT);
+
+type ComposerDraftsByKey = Readonly<Record<string, ComposerDraft>>;
+const EMPTY_DRAFTS: ComposerDraftsByKey = {};
+function sameDrafts(a: ComposerDraftsByKey, b: ComposerDraftsByKey): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+export const questionAttachmentDraftsAtom = Atom.family((prefix: string) =>
+  Atom.make((get): ComposerDraftsByKey => {
+    if (prefix === "") return EMPTY_DRAFTS;
+    const matching = Object.entries(get(composerDraftsAtom)).filter(([key]) =>
+      key.startsWith(prefix),
+    );
+    return matching.length === 0 ? EMPTY_DRAFTS : Object.fromEntries(matching);
+  }).pipe(Atom.withEquality(sameDrafts)),
+);
+
+export const newTaskComposerDraftsAtom = Atom.make((get): ComposerDraftsByKey => {
+  const matching = Object.entries(get(composerDraftsAtom)).filter(([key]) =>
+    isNewTaskDraftKey(key),
+  );
+  return matching.length === 0 ? EMPTY_DRAFTS : Object.fromEntries(matching);
+}).pipe(Atom.withEquality(sameDrafts));
+
+type ComposerDraftUploadSource = Pick<ComposerDraft, "attachments" | "project">;
+type ComposerDraftUploadSources = Readonly<Record<string, ComposerDraftUploadSource>>;
+export const composerDraftUploadSourcesAtom = Atom.make((get): ComposerDraftUploadSources =>
+  Object.fromEntries(
+    Object.entries(get(composerDraftsAtom)).map(([key, draft]) => [
+      key,
+      { attachments: draft.attachments, project: draft.project },
+    ]),
+  ),
+).pipe(
+  Atom.withEquality((a: ComposerDraftUploadSources, b: ComposerDraftUploadSources) => {
+    const keys = Object.keys(a);
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every(
+        (key) => a[key]?.attachments === b[key]?.attachments && a[key]?.project === b[key]?.project,
+      )
+    );
+  }),
+);
+
+type ComposerDraftSettings = Pick<
+  ComposerDraft,
+  "modelSelection" | "runtimeMode" | "interactionMode" | "freshContext"
+>;
+const EMPTY_DRAFT_SETTINGS: ComposerDraftSettings = {};
+const composerDraftSettingsAtom = Atom.family((draftKey: string) =>
+  Atom.make((get): ComposerDraftSettings => {
+    const draft = get(composerDraftAtom(draftKey));
+    return {
+      modelSelection: draft.modelSelection,
+      runtimeMode: draft.runtimeMode,
+      interactionMode: draft.interactionMode,
+      freshContext: draft.freshContext,
+    };
+  }).pipe(
+    Atom.withEquality(
+      (a: ComposerDraftSettings, b: ComposerDraftSettings) =>
+        a.modelSelection === b.modelSelection &&
+        a.runtimeMode === b.runtimeMode &&
+        a.interactionMode === b.interactionMode &&
+        a.freshContext === b.freshContext,
+    ),
+  ),
+);
+const EMPTY_DRAFT_SETTINGS_ATOM = Atom.make(EMPTY_DRAFT_SETTINGS);
+
+export function useComposerDraftSettings(draftKey: string | null): ComposerDraftSettings {
+  const settings = useAtomValue(
+    draftKey ? composerDraftSettingsAtom(draftKey) : EMPTY_DRAFT_SETTINGS_ATOM,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts loading persisted composer drafts from native storage on first use
   useEffect(() => {
     ensureComposerDraftsLoaded();
   }, []);
-  return draftKey ? normalizeDraft(drafts[draftKey]) : EMPTY_DRAFT;
+  return settings;
+}
+
+export function useComposerDraft(draftKey: string | null): ComposerDraft {
+  const draft = useAtomValue(draftKey ? composerDraftAtom(draftKey) : EMPTY_DRAFT_ATOM);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts loading persisted composer drafts from native storage on first use
+  useEffect(() => {
+    ensureComposerDraftsLoaded();
+  }, []);
+  return draft;
 }
 
 export function useStickyComposerModelSelection(): ModelSelection | null {
   const selection = useAtomValue(stickyComposerModelSelectionAtom);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts loading persisted composer drafts from native storage on first use
   useEffect(() => {
     ensureComposerDraftsLoaded();
   }, []);

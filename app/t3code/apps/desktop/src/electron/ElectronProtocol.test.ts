@@ -1,5 +1,4 @@
 import { assert, describe, it } from "@effect/vitest";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
@@ -19,7 +18,7 @@ vi.mock("electron", () => ({
 
 import * as ElectronProtocol from "./ElectronProtocol.ts";
 
-const protocolLayer = ElectronProtocol.layer.pipe(Layer.provide(NodeServices.layer));
+const layerProtocol = ElectronProtocol.layer.pipe(Layer.provide(NodeServices.layer));
 
 describe("ElectronProtocol", () => {
   beforeEach(() => {
@@ -40,13 +39,13 @@ describe("ElectronProtocol", () => {
       });
       const protocol = yield* ElectronProtocol.ElectronProtocol;
       yield* protocol.registerDesktopProtocol({
-        scheme: "weavra",
+        scheme: "t3code",
         assetDirectory: directory,
+        clerkFrontendApiHostname: undefined,
       });
       const request = (pathname: string, init?: RequestInit) =>
-        Effect.promise(() => handler!(new Request(`weavra://app${pathname}`, init)));
+        Effect.promise(() => handler!(new Request(`t3code://app${pathname}`, init)));
 
-      // SPA routes fall back to index.html, including ones containing dots.
       const page = yield* request("/settings/connections");
       assert.equal(yield* Effect.promise(() => page.text()), "<html>app</html>");
       assert.include(page.headers.get("content-security-policy") ?? "", "default-src 'self'");
@@ -64,7 +63,7 @@ describe("ElectronProtocol", () => {
       assert.equal((yield* request("/%invalid")).status, 400);
       assert.equal((yield* request("/", { method: "POST" })).status, 405);
       assert.equal(netFetchMock.mock.calls.length, 0);
-    }).pipe(Effect.provide(Layer.merge(protocolLayer, NodeServices.layer)), Effect.scoped),
+    }).pipe(Effect.provide(Layer.merge(layerProtocol, NodeServices.layer))),
   );
 
   it.effect("proxies the stable renderer origin to the current app server", () =>
@@ -79,18 +78,19 @@ describe("ElectronProtocol", () => {
         Effect.gen(function* () {
           const protocol = yield* ElectronProtocol.ElectronProtocol;
           yield* protocol.registerDesktopProtocol({
-            scheme: "weavra-dev",
+            scheme: "t3code-dev",
             targetOrigin: new URL("http://127.0.0.1:3773/"),
+            clerkFrontendApiHostname: "clerk.t3.codes",
           });
           assert.isDefined(handler);
 
           const response = yield* Effect.promise(() =>
             handler!(
-              new Request("weavra-dev://app/api/health?verbose=1", {
+              new Request("t3code-dev://app/api/health?verbose=1", {
                 headers: {
                   accept: "application/json",
-                  origin: "weavra-dev://app",
-                  referer: "weavra-dev://app/",
+                  origin: "t3code-dev://app",
+                  referer: "t3code-dev://app/",
                   "sec-fetch-site": "same-origin",
                 },
               }),
@@ -99,26 +99,26 @@ describe("ElectronProtocol", () => {
           assert.equal(yield* Effect.promise(() => response.text()), "ok");
           assert.include(
             response.headers.get("content-security-policy") ?? "",
-            "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+            "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://clerk.t3.codes https://challenges.cloudflare.com",
           );
           assert.include(
             response.headers.get("content-security-policy") ?? "",
-            "connect-src 'self' http: https: ws: wss:",
+            "connect-src 'self' blob: http: https: ws: wss:",
           );
           assert.include(
             response.headers.get("content-security-policy") ?? "",
-            "img-src 'self' weavra-dev: blob: data: http: https:",
+            "img-src 'self' t3code-dev: blob: data: http: https:",
           );
           assert.include(
             response.headers.get("content-security-policy") ?? "",
-            "font-src 'self' weavra-dev: data:",
+            "font-src 'self' t3code-dev: data:",
           );
         }),
       );
 
       assert.deepEqual(
         handleMock.mock.calls.map((call) => call[0]),
-        ["weavra-dev"],
+        ["t3code-dev"],
       );
       assert.equal(netFetchMock.mock.calls[0]?.[0], "http://127.0.0.1:3773/api/health?verbose=1");
       const forwardedHeaders = new Headers(netFetchMock.mock.calls[0]?.[1]?.headers);
@@ -126,131 +126,7 @@ describe("ElectronProtocol", () => {
       assert.isNull(forwardedHeaders.get("origin"));
       assert.isNull(forwardedHeaders.get("referer"));
       assert.isNull(forwardedHeaders.get("sec-fetch-site"));
-      assert.deepEqual(unhandleMock.mock.calls, [["weavra-dev"]]);
-    }).pipe(Effect.provide(protocolLayer)),
+      assert.deepEqual(unhandleMock.mock.calls, [["t3code-dev"]]);
+    }).pipe(Effect.provide(layerProtocol)),
   );
-
-  it.effect("rejects custom protocol requests for another host", () =>
-    Effect.gen(function* () {
-      let handler: ((request: Request) => Promise<Response>) | undefined;
-      handleMock.mockImplementation((_scheme, nextHandler) => {
-        handler = nextHandler;
-      });
-
-      const response = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const protocol = yield* ElectronProtocol.ElectronProtocol;
-          yield* protocol.registerDesktopProtocol({
-            scheme: "weavra",
-            targetOrigin: new URL("http://127.0.0.1:3773/"),
-          });
-          return yield* Effect.promise(() => handler!(new Request("weavra://other/")));
-        }),
-      );
-
-      assert.equal(response.status, 404);
-      assert.equal(netFetchMock.mock.calls.length, 0);
-    }).pipe(Effect.provide(protocolLayer)),
-  );
-
-  it.effect("retries transient renderer target failures", () =>
-    Effect.gen(function* () {
-      let handler: ((request: Request) => Promise<Response>) | undefined;
-      handleMock.mockImplementation((_scheme, nextHandler) => {
-        handler = nextHandler;
-      });
-      netFetchMock
-        .mockRejectedValueOnce(new Error("connect ECONNREFUSED 127.0.0.1:5733"))
-        .mockResolvedValueOnce(new Response("ready"));
-
-      const response = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const protocol = yield* ElectronProtocol.ElectronProtocol;
-          yield* protocol.registerDesktopProtocol({
-            scheme: "weavra-dev",
-            targetOrigin: new URL("http://127.0.0.1:5733/"),
-          });
-          return yield* Effect.promise(() => handler!(new Request("weavra-dev://app/")));
-        }),
-      );
-
-      assert.equal(yield* Effect.promise(() => response.text()), "ready");
-      assert.equal(netFetchMock.mock.calls.length, 2);
-    }).pipe(Effect.provide(protocolLayer)),
-  );
-
-  it.effect("preserves protocol registration failures", () =>
-    Effect.gen(function* () {
-      const cause = new Error("protocol registration failed");
-      handleMock.mockImplementationOnce(() => {
-        throw cause;
-      });
-
-      const protocol = yield* ElectronProtocol.ElectronProtocol;
-      const error = yield* Effect.scoped(
-        protocol.registerDesktopProtocol({
-          scheme: "weavra-dev",
-          targetOrigin: new URL("http://127.0.0.1:3773/"),
-        }),
-      ).pipe(Effect.flip);
-
-      assert.instanceOf(error, ElectronProtocol.ElectronProtocolRegistrationError);
-      assert.equal(error.scheme, "weavra-dev");
-      assert.strictEqual(error.cause, cause);
-    }).pipe(Effect.provide(protocolLayer)),
-  );
-
-  it.effect("preserves protocol unregistration failures", () =>
-    Effect.gen(function* () {
-      const cause = new Error("protocol unregistration failed");
-      unhandleMock.mockImplementationOnce(() => {
-        throw cause;
-      });
-
-      const protocol = yield* ElectronProtocol.ElectronProtocol;
-      const exit = yield* Effect.exit(
-        Effect.scoped(
-          protocol.registerDesktopProtocol({
-            scheme: "weavra",
-            targetOrigin: new URL("http://127.0.0.1:3773/"),
-          }),
-        ),
-      );
-
-      assert.equal(exit._tag, "Failure");
-      if (exit._tag === "Failure") {
-        const error = Cause.squash(exit.cause);
-        assert.instanceOf(error, ElectronProtocol.ElectronProtocolUnregistrationError);
-        assert.equal(error.scheme, "weavra");
-        assert.strictEqual(error.cause, cause);
-      }
-    }).pipe(Effect.provide(protocolLayer)),
-  );
-
-  it("keeps executable sources host-restricted while allowing runtime network resources", () => {
-    const policy = ElectronProtocol.makeDesktopContentSecurityPolicy({
-      scheme: "weavra",
-      targetOrigin: new URL("http://127.0.0.1:3773/"),
-    });
-    const directives = Object.fromEntries(
-      policy.split("; ").map((directive) => {
-        const [name, ...sources] = directive.split(" ");
-        return [name, sources];
-      }),
-    );
-
-    assert.deepEqual(directives["script-src"], ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"]);
-    assert.deepEqual(directives["connect-src"], ["'self'", "http:", "https:", "ws:", "wss:"]);
-    assert.deepEqual(directives["img-src"], [
-      "'self'",
-      "weavra:",
-      "blob:",
-      "data:",
-      "http:",
-      "https:",
-    ]);
-    assert.deepEqual(directives["media-src"], ["'self'", "weavra:", "blob:", "http:", "https:"]);
-    assert.deepEqual(directives["frame-src"], ["'self'", "blob:", "http:", "https:"]);
-    assert.deepEqual(directives["font-src"], ["'self'", "weavra:", "data:"]);
-  });
 });

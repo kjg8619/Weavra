@@ -1,34 +1,53 @@
-# Updating Weavra
+# Updating T3 Code
 
-Weavra has no automatic updater, public release download channel, app-store
-distribution, or mobile over-the-air updates. Upstream T3 Code packages and
-releases do not update Weavra.
+T3 Code clients and servers can run on different machines and must share a compatible orchestration protocol. When a server or provider is behind, the sidebar update button and **Settings → Environments** handle updates.
 
-Build from a Weavra source checkout and explicitly install or run that build.
-See the [repository README](../../../../README.md) for the separate App and
-Runtime build roots. Local archive helpers do not establish a release channel.
+## Update everything at once
 
-The app and the server running your agents can be on different machines.
-Replace the build on the machine that runs the environment you intend to update,
-not merely the device used to connect to it.
+Click the **Update** button at the bottom of the sidebar (web or desktop) to update outdated providers, behind servers, and the desktop app in one step.
 
-## Before you update
+- Hover to preview what will update; click while running to view per-machine progress or retry failures.
+- Confirmation dialogs show which machines are skipped (offline or manual-only) and how many active threads will pause/resume.
+- Choose **Later** on the desktop restart countdown to restart when ready.
 
-Server updates restart the connection and can interrupt active agents and
-terminal commands. Saved threads, settings, and project files remain.
+## Switch between Stable and Nightly
 
-**Settings → General → Continue threads after restarts** is off by default.
-Enable it to resume supported active threads after an update, crash, or machine
-restart. Changes are saved to connected environments that support this setting;
-update older servers first. If a supported environment was offline or has a
-different value, use **Apply to all** in Settings after it connects.
-The App server must start again on that machine;
-the setting does not enable automatic startup. Terminal commands may still be
-interrupted, and threads without saved provider resume state need a new message.
+In the desktop app, change **Settings → About → Update track** to switch connected machines together.
+
+- Moving a background service to an older Stable release requires running `t3 update --channel stable --allow-downgrade` on that host.
+- A switch is blocked if the machine's database has schema changes the target track doesn't support yet. macOS desktop apps must switch on that Mac.
+
+## Continue threads after restarts
+
+**Settings → Maintenance → Continue threads after restarts** is enabled by default. After an update, crash, or reboot (once T3 Code starts again), supported active threads automatically resume—and threads waiting on subagents or monitors are woken and notified that background work stopped.
+
+- Threads waiting for your approval/answer/secret—or archived, snoozed, or settled—are not auto-resumed.
+- After 3 consecutive crash recoveries of an unfinished turn, the thread waits for your next message.
+- Updating from V1? Read [Threads from older T3 Code versions](./thread-migration.md).
+
+## Update a connected server manually
+
+| Situation                           | Action                                                                                                |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Background service / desktop server | Click **Update server** in **Settings → Environments** (desktop hosts relaunch automatically).        |
+| Installed `t3` CLI                  | Run `t3 update <version>` on the host (then `t3 service restart` if you declined the restart prompt). |
+| `npx` server                        | Stop the server and relaunch with `npx t3@<version>` and your usual flags.                            |
+| Package manager (Nix, AUR)          | Update via your package manager.                                                                      |
+
+Each server checks npm/Homebrew/pnpm using its own local registry and proxy settings.
+
+## Update providers
+
+Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions and model catalogs refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to fetch model catalog updates.)
 
 ## Mobile updates
 
-Rebuild and explicitly install the native client from the matching Weavra
-source. See the [mobile README](../../apps/mobile/README.md) for local builds.
-Store releases and background OTA delivery are unavailable. A mobile-width web
-page and an installed native client are different clients.
+- Update connected environments and providers from **Settings → Environments** on mobile.
+- Update the mobile app via the App Store or Google Play (background over-the-air updates apply on next app switch and preserve drafts/queued messages).
+
+## Troubleshooting
+
+- **Version mismatch**: Update whichever side (app or server) the connection notice names.
+- **Failed update**: Retry once; confirm you updated the host machine (not just the client) and that only one server owns the T3 home directory.
+- **macOS Alpha → Beta**: Open `/Applications/T3 Code (Beta).app` manually and re-pin it to the Dock.
+- **Desktop won't start**: Use the recovery window's **Update** button, install the linked last-working version, or **Copy details** for a bug report.
