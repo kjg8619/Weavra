@@ -1,18 +1,17 @@
 {
 	"name": "@earendil-works/pi-tui",
-	"version": "0.85.1",
-	"private": true,
+	"version": "1.8.0",
 	"description": "Terminal User Interface library with differential rendering for efficient text-based applications",
 	"type": "module",
 	"main": "dist/index.js",
 	"scripts": {
-		"clean": "shx rm -rf dist",
-		"build": "tsgo -p tsconfig.build.json",
+		"clean": "node ../../scripts/package-files.mjs clean dist",
+		"build": "tsc -p tsconfig.build.json",
 		"build:native:darwin": "native/darwin/build.sh",
 		"build:native:linux": "native/linux/build.sh",
 		"build:native:win32": "node native/win32/build.mjs",
 		"test": "node --test --test-reporter=dot --test-reporter-destination=stdout test/*.test.ts",
-		"prepublishOnly": "node ../../scripts/publish.mjs"
+		"prepublishOnly": "npm run clean && npm run build"
 	},
 	"files": [
 		"dist/**/*",
@@ -54,7 +53,8 @@
 	"types": "./dist/index.d.ts",
 	"dependencies": {
 		"get-east-asian-width": "1.6.0",
-		"marked": "18.0.11"
+		"marked": "18.0.11",
+		"marked-cjk-friendly": "0.1.2"
 	},
 	"devDependencies": {
 		"@xterm/headless": "5.5.0",

@@ -4,7 +4,7 @@
  */
 
 import { execSync, spawnSync } from "child_process";
-import { getShellConfig } from "../utils/shell.ts";
+import { getShellConfig, SHELL_COMMAND_ENV_VAR } from "../utils/shell.ts";
 
 // Cache for shell command results (persists for process lifetime)
 const commandResultCache = new Map<string, string | undefined>();
@@ -142,14 +142,9 @@ export function isConfigValueConfigured(config: string, env?: Record<string, str
  * - In non-command values, "$$" escapes a literal "$" and "$!" escapes a literal "!"
  * - Otherwise treats the value as a literal
  */
-export function resolveConfigValue(
-	config: string,
-	env?: Record<string, string>,
-	allowCommands = true,
-): string | undefined {
+export function resolveConfigValue(config: string, env?: Record<string, string>): string | undefined {
 	const reference = parseConfigValueReference(config);
 	if (reference.type === "command") {
-		if (!allowCommands) throw new Error("Command-valued credential configuration is disabled");
 		return executeCommand(reference.config);
 	}
 	return resolveTemplate(reference.parts, env);
@@ -158,9 +153,11 @@ export function resolveConfigValue(
 function executeWithConfiguredShell(command: string): { executed: boolean; value: string | undefined } {
 	try {
 		const { shell, args, commandTransport } = getShellConfig();
-		const commandFromStdin = commandTransport === "stdin";
-		const result = spawnSync(shell, commandFromStdin ? args : [...args, command], {
+		const transport = commandTransport ?? "argv";
+		const commandFromStdin = transport === "stdin";
+		const result = spawnSync(shell, transport === "argv" ? [...args, command] : args, {
 			encoding: "utf-8",
+			env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
 			input: commandFromStdin ? command : undefined,
 			timeout: 10000,
 			stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "ignore"],
@@ -223,26 +220,16 @@ function executeCommand(commandConfig: string): string | undefined {
 /**
  * Resolve all header values using the same resolution logic as API keys.
  */
-export function resolveConfigValueUncached(
-	config: string,
-	env?: Record<string, string>,
-	allowCommands = true,
-): string | undefined {
+export function resolveConfigValueUncached(config: string, env?: Record<string, string>): string | undefined {
 	const reference = parseConfigValueReference(config);
 	if (reference.type === "command") {
-		if (!allowCommands) throw new Error("Command-valued credential configuration is disabled");
 		return executeCommandUncached(reference.config);
 	}
 	return resolveTemplate(reference.parts, env);
 }
 
-export function resolveConfigValueOrThrow(
-	config: string,
-	description: string,
-	env?: Record<string, string>,
-	allowCommands = true,
-): string {
-	const resolvedValue = resolveConfigValueUncached(config, env, allowCommands);
+export function resolveConfigValueOrThrow(config: string, description: string, env?: Record<string, string>): string {
+	const resolvedValue = resolveConfigValueUncached(config, env);
 	if (resolvedValue !== undefined) {
 		return resolvedValue;
 	}
@@ -287,14 +274,18 @@ export function resolveHeadersOrThrow(
 	headers: Record<string, string> | undefined,
 	description: string,
 	env?: Record<string, string>,
-	allowCommands = true,
 ): Record<string, string> | undefined {
 	if (!headers) return undefined;
 	const resolved: Record<string, string> = {};
 	for (const [key, value] of Object.entries(headers)) {
-		resolved[key] = resolveConfigValueOrThrow(value, `${description} header "${key}"`, env, allowCommands);
+		resolved[key] = resolveConfigValueOrThrow(value, `${description} header "${key}"`, env);
 	}
 	return Object.keys(resolved).length > 0 ? resolved : undefined;
+}
+
+/** Forget the cached result of one config value, so its next resolution runs the command again. */
+export function clearConfigValueCacheEntry(config: string): void {
+	commandResultCache.delete(config);
 }
 
 /** Clear the config value command cache. Exported for testing. */

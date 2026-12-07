@@ -24,6 +24,33 @@ describe("credential print commands", () => {
 		await expect(resolveCredentialForPrint(args, runtime, "api_key")).resolves.toBe("test-api-key");
 	});
 
+	test("resolves --model without --provider only among catalog models of configured providers", async () => {
+		const runtime = await createRuntime(
+			AuthStorage.inMemory({
+				openai: { type: "api_key", key: "openai-test-key" },
+				anthropic: { type: "api_key", key: "anthropic-test-key" },
+			}),
+		);
+
+		// anthropic has no gpt-5.5; an uncatalogued id on a configured provider must not count as a match.
+		await expect(resolveCredentialForPrint(parseArgs(["--model", "gpt-5.5"]), runtime, "api_key")).resolves.toBe(
+			"openai-test-key",
+		);
+	});
+
+	test("resolves --model without --provider for a key from an environment variable", async () => {
+		// #12667: only auth.json credentials were considered, so env and models.json keys gave "Model not found".
+		vi.stubEnv("OPENAI_API_KEY", "env-test-key");
+		try {
+			const runtime = await createRuntime(AuthStorage.inMemory({}));
+			await expect(
+				resolveCredentialForPrint(parseArgs(["--model", "openai/gpt-5.5"]), runtime, "api_key"),
+			).resolves.toBe("env-test-key");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	test("prints bearer tokens resolved from an Authorization header", async () => {
 		const runtime = await createRuntime(
 			AuthStorage.inMemory({
@@ -66,14 +93,17 @@ describe("credential print commands", () => {
 		expect(await storage.read("openai-codex")).toMatchObject({ access: "fresh-test-token" });
 	});
 
-	test("rejects unknown auth options", async () => {
+	test("reports unknown auth options like package commands", async () => {
 		const originalExitCode = process.exitCode;
 		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 		try {
 			process.exitCode = undefined;
 			await main(["auth", "check", "--provider", "openai-codex", "--credentails"]);
 			const stderr = errorSpy.mock.calls.map(([message]) => String(message)).join("\n");
-			expect(stderr).toContain("--credentails");
+			expect(stderr).toContain('Unknown option --credentails for "auth check".');
+			expect(stderr).toContain(
+				'Use "pi --help" or "pi auth check --provider <provider> [--json] [--credentials] [--no-refresh]".',
+			);
 			expect(process.exitCode).toBe(1);
 		} finally {
 			process.exitCode = originalExitCode;
