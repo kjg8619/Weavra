@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Context, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { type Context, fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PiAgentExecutor } from "../../../company-runtime/src/agent-runner.ts";
 import { fileDigest } from "../../../company-runtime/src/anchored-edit.ts";
@@ -26,7 +26,7 @@ const oracle =
 	'import {readFileSync} from "node:fs"; const value=readFileSync("src/app.ts","utf8"); if(value!==\'export const formatLabel = "fixed";\\n\'){console.error("Expected fixed; observed "+value);process.exit(7)}';
 const input = (context: Context) =>
 	JSON.parse(getMessageText(context.messages.find((message) => message.role === "user"))) as AgentExecutionRequest;
-const tool = (name: string, args: Record<string, unknown>) =>
+const tool = (name: string, args: JsonObject) =>
 	fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 function receipt(context: Context) {
 	const output = getMessageText(context.messages.at(-1));

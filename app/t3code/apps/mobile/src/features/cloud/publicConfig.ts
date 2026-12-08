@@ -1,4 +1,3 @@
-import Constants from "expo-constants";
 import { relayClerkTokenOptions } from "@t3tools/shared/relayAuth";
 import * as Schema from "effect/Schema";
 
@@ -28,20 +27,8 @@ export interface CloudPublicConfig {
   };
 }
 
-type UntrustedSection<T> = {
-  readonly [Key in keyof T]?: unknown;
-};
-
-type ExpoExtra =
-  | {
-      readonly [Section in keyof CloudPublicConfig]?: UntrustedSection<CloudPublicConfig[Section]>;
-    }
-  | undefined;
-
 /** Hosted services are not configured for this product. Old manifest values cannot grant authority. */
-export function resolveCloudPublicConfig(
-  _extra: ExpoExtra = Constants.expoConfig?.extra,
-): CloudPublicConfig {
+export function resolveCloudPublicConfig(): CloudPublicConfig {
   return {
     clerk: { publishableKey: null, jwtTemplate: null },
     relay: { url: null },

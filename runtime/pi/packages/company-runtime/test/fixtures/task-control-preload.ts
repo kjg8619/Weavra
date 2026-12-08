@@ -1,7 +1,7 @@
 /** Test-only preload for the actual launcher-control.ts entry. No transport or storage implementation is replaced. */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Context, fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
+import { type Context, fauxAssistantMessage, fauxThinking, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 import { createHarness, getMessageText } from "../../../coding-agent/test/suite/harness.ts";
 import type { AnalysisContext, TaskBinding } from "../../src/contracts.ts";
 import { HostControlBridge } from "../../src/host-control.ts";
@@ -37,7 +37,7 @@ function input(context: Context): WorkerInput {
 		kind: "provider-use",
 		role: value.role,
 		taskId: value.task.id,
-		tools: context.tools?.map((tool) => tool.name),
+		tools: getCurrentTools(context.messages).map((tool) => tool.name),
 		binding: value.reviewedAnalysis?.binding,
 		packet: value.reviewedAnalysis?.packet,
 		historical: value.reviewedAnalysis?.historical,

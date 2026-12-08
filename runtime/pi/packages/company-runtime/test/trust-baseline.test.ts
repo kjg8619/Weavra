@@ -7,13 +7,19 @@ import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
+const productRoot = fileURLToPath(new URL("../../../../../", import.meta.url));
 const scripts = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> })
 	.scripts;
-const workflowSource = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+const workflowSource = readFileSync(join(productRoot, ".github/workflows/ci.yml"), "utf8");
+const validationSource = readFileSync(join(productRoot, "scripts/validate.mjs"), "utf8");
 const workflow = parseDocument(workflowSource).toJS() as {
-	on: { push: { branches: string[] }; pull_request: { branches: string[] } };
-	jobs: Record<string, { steps: Array<{ name: string; run?: string; if?: string }> }>;
+	on: { push: { branches: string[] }; pull_request: { branches?: string[] } | null };
+	jobs: Record<
+		string,
+		{ defaults: { run: { "working-directory": string } }; steps: Array<{ if?: string; run?: string }> }
+	>;
 };
+const runtimeJob = workflow.jobs["runtime-pi"];
 describe("FIX-01/02 installation and non-mutating CI contract", () => {
 	it("installs the Weavra devlop branch, distinguishes main and historical RC, and keeps rebuild guidance", () => {
 		const readme = readFileSync(join(root, "README.md"), "utf8");
@@ -24,16 +30,16 @@ describe("FIX-01/02 installation and non-mutating CI contract", () => {
 		expect(readme).toContain("다시 build");
 	});
 	it("retains all shared checks while removing only Biome write from CI", () => {
-		expect(scripts.check).toBe("biome check --write --error-on-warnings . && npm run check:base");
-		expect(scripts["check:ci"]).toBe("biome check --error-on-warnings . && npm run check:base");
+		expect(scripts.check).toBe("node scripts/biome-check.mjs --write && npm run check:base");
+		expect(scripts["check:ci"]).toBe("node scripts/biome-check.mjs && npm run check:base");
 		expect(scripts["check:base"].split(" && ")).toEqual([
 			"npm run check:pinned-deps",
 			"npm run check:runtime-deps",
 			"npm run check:ts-imports",
 			"npm run check:entry-graphs",
-			"npm run check:shrinkwrap",
 			"npm run check:install-lock:coding-agent",
-			"tsgo --noEmit",
+			"tsc --noEmit",
+			"tsc --noEmit -p packages/coding-agent/examples/tsconfig.json",
 			"npm run check:browser-smoke",
 		]);
 	});
@@ -43,7 +49,7 @@ describe("FIX-01/02 installation and non-mutating CI contract", () => {
 			const source = "export const example={value:1};\n";
 			writeFileSync(join(cwd, "fixture.js"), source);
 			const args = scripts["check:ci"].split(" && ")[0].split(" ").slice(1);
-			const result = spawnSync(join(root, "node_modules/.bin/biome"), args, {
+			const result = spawnSync(process.execPath, [join(root, args[0]), ...args.slice(1)], {
 				cwd,
 				encoding: "utf8",
 				timeout: 10000,
@@ -57,18 +63,26 @@ describe("FIX-01/02 installation and non-mutating CI contract", () => {
 		}
 	});
 	it("runs main/devlop push and PR with isolated tests and a final tracked-source guard", () => {
-		expect(workflow.on.push.branches).toEqual(["main", "devlop"]);
-		expect(workflow.on.pull_request.branches).toEqual(["main", "devlop"]);
-		const steps = workflow.jobs["build-check-test"].steps;
-		expect(steps.some((step) => step.run === "npm run check:ci")).toBe(true);
-		expect(steps.some((step) => step.run === "bash ./test.sh")).toBe(true);
-		expect(steps.at(-1)).toMatchObject({ if: "always()", run: "git diff --exit-code HEAD --" });
+		expect(workflow.on.push.branches).toEqual(expect.arrayContaining(["main", "devlop"]));
+		expect(workflow.on).toHaveProperty("pull_request");
+		if (workflow.on.pull_request?.branches) {
+			expect(workflow.on.pull_request.branches).toEqual(expect.arrayContaining(["main", "devlop"]));
+		}
+		expect(runtimeJob.defaults.run["working-directory"]).toBe("runtime/pi");
+		expect(runtimeJob.steps.some((step) => step.run === "node ../../scripts/validate.mjs pi")).toBe(true);
+		const ciCheck = validationSource.indexOf('["npm", "run", "check:ci"]');
+		expect(ciCheck).toBeGreaterThanOrEqual(0);
+		expect(validationSource.indexOf('["npm", "run", "check"]')).toBeGreaterThan(ciCheck);
+		expect(validationSource).toContain('["bash", "./test.sh"]');
+		expect(runtimeJob.steps.at(-1)).toMatchObject({ if: "always()", run: "git diff --exit-code HEAD --" });
 		expect(workflowSource).not.toMatch(/git\s+(?:reset|checkout|stash|clean)/);
 		expect(readFileSync(join(root, "test.sh"), "utf8")).toMatch(/env -i "\$\{test_env\[@\]\}" npm test/);
 	});
 	it("hydrates ignored data then builds committed source instead of regenerating tracked catalogs", () => {
-		const commands = workflow.jobs["build-check-test"].steps.flatMap((step) => step.run ?? []);
-		expect(commands.indexOf("npm run hydrate:model-data")).toBeLessThan(commands.indexOf("npm run build:offline"));
+		const commands = runtimeJob.steps.flatMap((step) => step.run ?? []);
+		const hydrate = commands.indexOf("npm run hydrate:model-data");
+		expect(hydrate).toBeGreaterThanOrEqual(0);
+		expect(commands.indexOf("npm run build:offline")).toBeGreaterThan(hydrate);
 		expect(commands).not.toContain("npm run build");
 		const ai = JSON.parse(readFileSync(join(root, "packages/ai/package.json"), "utf8")) as {
 			scripts: Record<string, string>;

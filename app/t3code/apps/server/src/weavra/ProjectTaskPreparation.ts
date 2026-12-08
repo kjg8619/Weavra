@@ -3,43 +3,46 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { listWeavraTasks } from "./TaskPersistence.ts";
 import { WorkspaceExecutionOwnership } from "../workspace/WorkspaceExecutionOwnership.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { prepareProjectGit } from "./ProjectGitPreparation.ts";
 import { projectSetupTargetDigest, setupProject } from "./ProjectSetup.ts";
-import { TaskCoordinatorError } from "./TaskCoordinator.ts";
+import { TaskCoordinatorError } from "./TaskCoordinatorError.ts";
 
 /** Explicit create only: repository preparation never runs from discovery or setup reads. */
 export const prepareTaskProject = Effect.fn("weavra.prepareTaskProject")(function* (
   input: WeavraTaskCreateInput,
 ) {
   const ownership = yield* WorkspaceExecutionOwnership;
-  const query = yield* ProjectionSnapshotQuery;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const projects = yield* ProjectStore.ProjectStoreV2;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const sql = yield* SqlClient.SqlClient;
   if (input.environmentId !== ownership.environmentId)
     return yield* new TaskCoordinatorError({ code: "TARGET_CHANGED" });
   const select = Effect.fn("weavra.prepareTaskProject.select")(function* () {
-    const thread = yield* query.getThreadShellById(input.threadId);
-    if (Option.isNone(thread) || thread.value.projectId !== input.projectId)
+    const thread = yield* projections.getThreadShell(input.threadId);
+    if (thread === null || thread.projectId !== input.projectId)
       return yield* new TaskCoordinatorError({ code: "TARGET_CHANGED" });
-    const project = yield* query.getProjectShellById(input.projectId);
+    const project = yield* projects.getShell(input.projectId);
     if (Option.isNone(project)) return yield* new TaskCoordinatorError({ code: "TARGET_CHANGED" });
     const cwd = yield* fs
-      .realPath(thread.value.worktreePath ?? project.value.workspaceRoot)
+      .realPath(thread.worktreePath ?? project.value.workspaceRoot)
       .pipe(Effect.mapError(() => new TaskCoordinatorError({ code: "TARGET_CHANGED" })));
     return {
       cwd,
       workspaceRoot: project.value.workspaceRoot,
-      worktreePath: thread.value.worktreePath,
+      worktreePath: thread.worktreePath,
     };
   });
   const selected = yield* select();
   // Missing worktrees are not new projects and must never be initialized in place.
-  if (selected.worktreePath !== null) return selected.cwd;
+  if (selected.worktreePath !== null) return selected;
   const operation = Effect.gen(function* () {
     const current = yield* select();
     if (
@@ -48,8 +51,7 @@ export const prepareTaskProject = Effect.fn("weavra.prepareTaskProject")(functio
       current.worktreePath !== selected.worktreePath
     )
       return yield* new TaskCoordinatorError({ code: "TARGET_CHANGED" });
-    const snapshot = yield* query.getCommandReadModel();
-    const duplicate = snapshot.weavraTasks?.find(
+    const duplicate = (yield* listWeavraTasks()).find(
       (task) => task.createCommandId === input.commandId,
     );
     if (duplicate) {
@@ -64,7 +66,7 @@ export const prepareTaskProject = Effect.fn("weavra.prepareTaskProject")(functio
     const receipts = yield* sql<{ readonly commandId: string }>`SELECT command_id AS "commandId"
       FROM orchestration_command_receipts WHERE command_id = ${input.commandId} LIMIT 1`;
     if (receipts.length) {
-      const recorded = (yield* query.getCommandReadModel()).weavraTasks?.find(
+      const recorded = (yield* listWeavraTasks()).find(
         (task) => task.createCommandId === input.commandId,
       );
       if (
@@ -105,9 +107,10 @@ export const prepareTaskProject = Effect.fn("weavra.prepareTaskProject")(functio
           }),
         )
         .pipe(
-          Effect.catchTag("WorkspaceOwnershipError", () =>
-            Effect.fail(new TaskCoordinatorError({ code: "PROJECT_PREPARATION_BUSY" })),
-          ),
+          Effect.catchTags({
+            WorkspaceOwnershipError: () =>
+              Effect.fail(new TaskCoordinatorError({ code: "PROJECT_PREPARATION_BUSY" })),
+          }),
         );
     }
     const bound = yield* ownership
@@ -155,10 +158,11 @@ export const prepareTaskProject = Effect.fn("weavra.prepareTaskProject")(functio
     if (initialized.result.kind !== "initialized")
       return yield* new TaskCoordinatorError({ code: "PROJECT_PREPARATION_FAILED" });
   }).pipe(
-    Effect.catchTag("WeavraProjectSetupError", () =>
-      Effect.fail(new TaskCoordinatorError({ code: "PROJECT_PREPARATION_FAILED" })),
-    ),
+    Effect.catchTags({
+      WeavraProjectSetupError: () =>
+        Effect.fail(new TaskCoordinatorError({ code: "PROJECT_PREPARATION_FAILED" })),
+    }),
   );
   yield* withWorkspaceLease(selected.cwd, operation);
-  return selected.cwd;
+  return selected;
 });

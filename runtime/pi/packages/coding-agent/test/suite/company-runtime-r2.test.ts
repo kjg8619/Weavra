@@ -1,7 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Context, fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	fauxAssistantMessage,
+	fauxThinking,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+} from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PiAgentExecutor } from "../../../company-runtime/src/agent-runner.ts";
 import { parseRuntimeConfig, type RuntimeConfig } from "../../../company-runtime/src/config.ts";
@@ -87,7 +95,7 @@ function review(verdict: Review["result"] = "PASS") {
 		expect(
 			request.verification.reviewContext?.evidence.some((item) => item.content.includes("R2_CHECK_PASSED")),
 		).toBe(true);
-		expect(context.tools?.map((tool) => tool.name)).toEqual([
+		expect(getCurrentTools(context.messages).map((tool) => tool.name)).toEqual([
 			"runtime_read",
 			"runtime_search",
 			"runtime_list_files",
@@ -337,8 +345,10 @@ describe("S5B STANDARD/R2 with actual file Policy/checks and independent faux re
 				edit(manifests[0]),
 				edit(manifests[1]),
 				(context) => {
-					expect(context.systemPrompt).toContain("Runtime-owned obligations enforced by Kernel/Workflow");
-					expect(context.systemPrompt).toContain("Never hide real blockers");
+					expect(getCurrentSystemPrompt(context.messages)).toContain(
+						"Runtime-owned obligations enforced by Kernel/Workflow",
+					);
+					expect(getCurrentSystemPrompt(context.messages)).toContain("Never hide real blockers");
 					return handoffWithUnresolved([obligation])(context);
 				},
 				(context) => {
@@ -705,7 +715,7 @@ describe("S5B STANDARD/R2 with actual file Policy/checks and independent faux re
 					registerCommand: (name, command) => {
 						commands.set(name, command);
 					},
-					on: (_event: string, _handler: unknown) => {},
+					on: ((_event: string, _handler: unknown) => {}) as unknown as ExtensionAPI["on"],
 				},
 				{ agentDir, createModels: async () => harness.session.modelRuntime },
 			);

@@ -1,7 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Context, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+} from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PiAgentExecutor } from "../../../company-runtime/src/agent-runner.ts";
 import { parseRuntimeConfig, type RuntimeConfig } from "../../../company-runtime/src/config.ts";
@@ -193,10 +200,10 @@ describe("S5A QUICK: same SDK/Policy/Git/Verifier with one Executor", () => {
 				stopReason: "toolUse",
 			});
 		const anchoredEdit = (context: Context) => {
-			expect(context.systemPrompt).toContain(
+			expect(getCurrentSystemPrompt(context.messages)).toContain(
 				"Existing-file edits should prefer an anchored read followed by anchored edit.",
 			);
-			expect(context.systemPrompt).toContain("Never guess or reconstruct an anchor.");
+			expect(getCurrentSystemPrompt(context.messages)).toContain("Never guess or reconstruct an anchor.");
 			const output = getMessageText(context.messages.at(-1));
 			const rows = output.split("\n");
 			return fauxAssistantMessage(
@@ -271,7 +278,9 @@ describe("S5A QUICK: same SDK/Policy/Git/Verifier with one Executor", () => {
 							}),
 							(context) => {
 								expect(
-									context.tools?.some((tool) => ["runtime_write", "runtime_edit"].includes(tool.name)),
+									getCurrentTools(context.messages).some((tool) =>
+										["runtime_write", "runtime_edit"].includes(tool.name),
+									),
 								).toBe(false);
 								return submit(context);
 							},
@@ -591,9 +600,9 @@ describe("S5A QUICK: same SDK/Policy/Git/Verifier with one Executor", () => {
 					registerCommand: (name, command) => {
 						commands.set(name, command);
 					},
-					on: (name: string, hook: unknown) => {
+					on: ((name: string, hook: unknown) => {
 						hooks.set(name, hook as () => Promise<unknown>);
-					},
+					}) as unknown as ExtensionAPI["on"],
 				},
 				{ agentDir, createModels: async () => harness.session.modelRuntime },
 			);

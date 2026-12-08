@@ -1,2 +1,3 @@
-export const DISCONNECTED_COMPOSER_PLACEHOLDER =
-  "변경을 요청하거나 후속 메시지·이미지를 추가해 주세요";
+import { msg } from "gt-react";
+
+export const DEFAULT_COMPOSER_PLACEHOLDER = msg("Ask anything. @ files, $ skills, / commands");

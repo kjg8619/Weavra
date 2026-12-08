@@ -243,13 +243,8 @@ const projectFact = Schema.Union([
   Schema.Struct({ ...factIdentity, status: Schema.Literal("STALE"), statement: Schema.Null }),
 ]);
 
-// COMPLEX workflow wire contract, duplicated from the Runtime wire shapes and never imported
-// across build roots. v1 is the sequential V0.7B contract
-// (docs/architecture/COMPLEX_SEQUENTIAL_WORKFLOW.md §4, §10); v2 adds implementation waves
-// (docs/architecture/PARALLEL_AGENTS.md §8). The unversioned plan and execution schemas accept
-// either version; the server requires every shape on a connection to match the advertised version.
-// Structural rules that need no parent or hashing live here; digests and cross-object
-// consistency are checked by the server consumer before publication.
+// Duplicated Runtime wire shapes: v1 is sequential; v2 adds implementation waves.
+// The server checks advertised-version consistency and digests before publication.
 export const WEAVRA_COMPLEX_MAX_DRAFT_BYTES = 12_288;
 export const WEAVRA_COMPLEX_MAX_PLAN_BYTES = 12_288;
 export const WEAVRA_COMPLEX_MAX_EXECUTION_BYTES = 32_768;

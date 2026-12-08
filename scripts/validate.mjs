@@ -40,9 +40,9 @@ const env = {
 };
 const cwd = join(root, scope === "pi" ? "runtime/pi" : "app/t3code");
 const commands = scope === "pi" ? [
-  ["npm", "run", "check"],
   ["npm", "run", "check:ci"],
-  ["npm", "run", "check:shrinkwrap"],
+  ["npm", "run", "check"],
+  // Pi 1.8 uses the coding-agent install lock instead of npm shrinkwrap.
   ["npm", "run", "check:install-lock:coding-agent"],
   ["node", "--test", "../../scripts/product-independence.test.mjs"],
   // test.sh runs the same full `npm test` suite with an allowlisted empty environment; running both doubled the time.

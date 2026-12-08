@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const syncVersionsScript = fileURLToPath(new URL("./sync-versions.js", import.meta.url));
+// Weavra keeps every package private; buildable library packages form the lockstep artifact set.
+const artifact = { private: true, main: "dist/index.js", scripts: { build: "tsc" } };
 
 async function writeManifest(root, relativeDirectory, manifest) {
 	const directory = join(root, relativeDirectory);
@@ -25,31 +27,44 @@ function runSyncVersions(root) {
 	});
 }
 
-test("enforces private artifact lockstep while preserving source-only versions, aliases, and generated manifests", async () => {
+// #10865: caret ranges allowed older agents to install incompatible newer workspace dependencies.
+test("pins artifact dependencies without touching registry aliases, generated manifests, or artifact lockstep", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-sync-versions-"));
 	try {
 		await writeManifest(root, "packages/ai", {
+			...artifact,
 			name: "@earendil-works/pi-ai",
 			version: "2.0.0",
-			private: true,
-			scripts: { build: "tsc" },
-			main: "dist/index.js",
 		});
 		await writeManifest(root, "packages/coding-agent", {
+			...artifact,
 			name: "@earendil-works/pi-coding-agent",
 			version: "2.0.0",
-			private: true,
-			scripts: { build: "tsc" },
-			main: "dist/index.js",
+			dependencies: {
+				"@earendil-works/pi-ai": "^2.0.0",
+			},
+			devDependencies: {
+				"@earendil-works/pi-ai": "~1.0.0",
+			},
+			optionalDependencies: {
+				"@earendil-works/pi-ai": "1.0.0",
+			},
 		});
 		await writeManifest(root, "packages/evals", {
 			name: "@earendil-works/pi-evals",
 			version: "9.9.9",
 			private: true,
-			scripts: { build: "tsc --noEmit" },
 			dependencies: {
 				"@earendil-works/pi-coding-agent": "^1.0.0",
 				"@mariozechner/pi-ai": "npm:@earendil-works/pi-ai@1.0.0",
+			},
+		});
+		await writeManifest(root, "apps/p2", {
+			name: "p2",
+			version: "0.0.1",
+			private: true,
+			dependencies: {
+				"@earendil-works/pi-ai": "1.0.0",
 			},
 		});
 		await writeManifest(root, "packages/coding-agent/install-lock", {
@@ -64,21 +79,91 @@ test("enforces private artifact lockstep while preserving source-only versions, 
 		const result = runSyncVersions(root);
 		assert.equal(result.status, 0, result.stderr);
 
+		const agentManifest = await readManifest(root, "packages/coding-agent");
+		for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
+			assert.equal(agentManifest[section]["@earendil-works/pi-ai"], "2.0.0");
+		}
 		const evalsManifest = await readManifest(root, "packages/evals");
-		assert.equal(evalsManifest.dependencies["@earendil-works/pi-coding-agent"], "^2.0.0");
+		assert.equal(evalsManifest.dependencies["@earendil-works/pi-coding-agent"], "2.0.0");
 		assert.equal(evalsManifest.dependencies["@mariozechner/pi-ai"], "npm:@earendil-works/pi-ai@1.0.0");
+		const appManifest = await readManifest(root, "apps/p2");
+		assert.equal(appManifest.dependencies["@earendil-works/pi-ai"], "2.0.0");
+		assert.equal(appManifest.version, "0.0.1");
 		const generatedManifest = await readManifest(root, "packages/coding-agent/install-lock");
 		assert.equal(generatedManifest.dependencies["@earendil-works/pi-coding-agent"], "^1.0.0");
 
+		const alreadySynced = runSyncVersions(root);
+		assert.equal(alreadySynced.status, 0, alreadySynced.stderr);
+		assert.match(alreadySynced.stdout, /All inter-package dependencies are already in sync/);
+
 		await writeManifest(root, "packages/ai", {
+			...artifact,
 			name: "@earendil-works/pi-ai",
 			version: "3.0.0",
-			private: true,
-			scripts: { build: "tsc" },
-			main: "dist/index.js",
 		});
 		const lockstepFailure = runSyncVersions(root);
 		assert.equal(lockstepFailure.status, 1, lockstepFailure.stderr);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("syncs to the artifact packages only, not to source-only fixtures or nested copies of a package", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pi-sync-versions-"));
+	try {
+		await writeManifest(root, "packages/coding-agent", {
+			...artifact,
+			name: "@earendil-works/pi-coding-agent",
+			version: "2.0.0",
+		});
+		// Leftover output of scripts/build-binaries.sh: a non-private copy of the manifest at an older version.
+		await writeManifest(root, "packages/coding-agent/binaries/darwin-arm64", {
+			name: "@earendil-works/pi-coding-agent",
+			version: "1.0.0",
+		});
+		await writeManifest(root, "packages/chord/test/examples/deps/greeting", {
+			name: "example-greeting",
+			version: "1.0.0",
+			private: true,
+		});
+		await writeManifest(root, "packages/chord/test/examples/plugins/report", {
+			name: "report",
+			private: true,
+			dependencies: { "example-greeting": "file:../../deps/greeting" },
+		});
+		await writeManifest(root, "packages/evals", {
+			name: "@earendil-works/pi-evals",
+			version: "2.0.0",
+			private: true,
+			dependencies: { "@earendil-works/pi-coding-agent": "1.0.0" },
+		});
+
+		const result = runSyncVersions(root);
+		assert.equal(result.status, 0, result.stderr);
+		const evalsManifest = await readManifest(root, "packages/evals");
+		assert.equal(evalsManifest.dependencies["@earendil-works/pi-coding-agent"], "2.0.0");
+		const pluginManifest = await readManifest(root, "packages/chord/test/examples/plugins/report");
+		assert.equal(pluginManifest.dependencies["example-greeting"], "file:../../deps/greeting");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("writes the pi-ai version constant", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pi-sync-versions-"));
+	try {
+		await writeManifest(root, "packages/ai", {
+			...artifact,
+			name: "@earendil-works/pi-ai",
+			version: "2.0.0",
+		});
+		const versionPath = join(root, "packages/ai/src/utils/version.ts");
+		await mkdir(join(root, "packages/ai/src/utils"), { recursive: true });
+		await writeFile(versionPath, 'export const PI_AI_VERSION = "1.0.0";\n');
+
+		const result = runSyncVersions(root);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(await readFile(versionPath, "utf8"), /export const PI_AI_VERSION = "2\.0\.0";\n$/);
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}

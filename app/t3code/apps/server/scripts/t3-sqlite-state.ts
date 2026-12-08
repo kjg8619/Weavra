@@ -11,8 +11,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { Argument, Command, Flag } from "effect/unstable/cli";
+import * as SqlClient from "effect/sql/SqlClient";
+import { Argument, Command, Flag } from "effect/cli";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
@@ -62,7 +62,7 @@ export class SqliteStateSharedHomeMutationError extends Schema.TaggedError<Sqlit
   {},
 ) {
   override get message(): string {
-    return "Refusing to mutate the shared ~/.weavra/app database. Use an isolated --base-dir.";
+    return "Refusing to mutate the shared ~/.t3 database. Use an isolated --base-dir.";
   }
 }
 
@@ -165,6 +165,9 @@ function normalizeSqliteValue(value: RawSqliteValue): typeof SqliteStateValue.Ty
   if (value instanceof Uint8Array) {
     return Array.from(value);
   }
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    return String(value);
+  }
   return value;
 }
 
@@ -181,24 +184,8 @@ export const runSqliteState = Effect.fn("runSqliteState")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const baseDir = path.resolve(input.baseDir);
-  const rawProductHome = process.env.WEAVRA_HOME?.trim();
-  const expandHome = (value: string) =>
-    value === "~"
-      ? NodeOS.homedir()
-      : value.startsWith("~/")
-        ? path.join(NodeOS.homedir(), value.slice(2))
-        : value;
-  const sharedHome = path.resolve(
-    expandHome(
-      options.sharedHome ??
-        (process.env.WEAVRA_APP_HOME?.trim() ||
-          process.env.T3CODE_HOME?.trim() ||
-          (rawProductHome
-            ? path.join(expandHome(rawProductHome), "app")
-            : path.join(NodeOS.homedir(), ".weavra", "app"))),
-    ),
-  );
-  const databasePath = path.join(baseDir, "userdata", "state.sqlite");
+  const sharedHome = path.resolve(options.sharedHome ?? path.join(NodeOS.homedir(), ".t3"));
+  const databasePath = path.join(baseDir, "userdata", "statev2.sqlite");
   const source = yield* resolveSqlSource(input.sql, input.file);
 
   if (!(yield* fs.exists(databasePath))) {
@@ -217,6 +204,8 @@ export const runSqliteState = Effect.fn("runSqliteState")(function* (
   const program = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql.unsafe("PRAGMA busy_timeout = 5000").unprepared;
+    // This connection can checkpoint statev2.sqlite, so it needs Sqlite.ts's F_FULLFSYNC barrier.
+    yield* sql.unsafe("PRAGMA checkpoint_fullfsync = ON").unprepared;
 
     if (input.operation === "query") {
       const rows = yield* sql.unsafe<RawSqliteRow>(source).unprepared.pipe(
@@ -268,7 +257,7 @@ const t3SqliteStateCommand = Command.make(
       Argument.withDescription("Run a read-only query or a backed-up fixture mutation."),
     ),
     baseDir: Flag.String("base-dir").pipe(
-      Flag.withDescription("Explicit T3 base directory containing userdata/state.sqlite."),
+      Flag.withDescription("Explicit T3 base directory containing userdata/statev2.sqlite."),
     ),
     sql: Flag.String("sql").pipe(
       Flag.optional,

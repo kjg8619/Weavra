@@ -16,8 +16,13 @@ import {
 	type AuthResult,
 	calculateCost,
 	createAssistantMessageEventStream,
+	getCurrentTools,
+	getInitialSystemMessage,
+	getSystemMessageText,
+	type JsonObject,
 	type Model,
 	type Tool,
+	withoutInitialSystemMessage,
 } from "@earendil-works/pi-ai";
 import type { AgentSession, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -203,7 +208,7 @@ export function createHostModelTransport(input: {
 						"SDK_SETTINGS",
 						"관리형 Claude 설정이 있는 환경에서는 Host 격리를 보장할 수 없어요.",
 					);
-				const tools = context.tools ?? [];
+				const tools = getCurrentTools(context.messages);
 				server = createHostToolServer(tools);
 				const env: Record<string, string> = {};
 				for (const key of [
@@ -222,9 +227,11 @@ export function createHostModelTransport(input: {
 					if (value !== undefined) env[key] = value;
 				}
 				controller.signal.throwIfAborted();
-				const first = context.messages[0];
+				const initialSystem = getInitialSystemMessage(context.messages);
+				const conversation = withoutInitialSystemMessage(context.messages);
+				const first = conversation[0];
 				const prompt =
-					context.messages.length === 1 && first?.role === "user"
+					conversation.length === 1 && first?.role === "user"
 						? typeof first.content === "string"
 							? first.content
 							: first.content
@@ -237,7 +244,7 @@ export function createHostModelTransport(input: {
 										return part.text;
 									})
 									.join("\n")
-						: JSON.stringify({ history: context.messages });
+						: JSON.stringify({ history: conversation });
 				sdk = (input.query ?? query)({
 					prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
 						yield {
@@ -270,7 +277,7 @@ export function createHostModelTransport(input: {
 							children.set(child, new Promise<void>((resolve) => child.once("close", () => resolve())));
 							return child;
 						},
-						systemPrompt: context.systemPrompt,
+						systemPrompt: initialSystem ? getSystemMessageText(initialSystem) : undefined,
 						tools: [],
 						allowedTools: [],
 						canUseTool: async () => ({ behavior: "deny", message: DENIED }),
@@ -362,7 +369,7 @@ export function createHostModelTransport(input: {
 										type: "toolCall",
 										id: block.id,
 										name: tool.name,
-										arguments: block.input,
+										arguments: block.input as JsonObject,
 									});
 									json.set(event.index, "");
 									events.push({ type: "toolcall_start", contentIndex: index, partial: output });
@@ -427,7 +434,7 @@ export function createHostModelTransport(input: {
 									const args: unknown = encoded ? JSON.parse(encoded) : block.arguments;
 									if (!Check(ArgumentsSchema, args))
 										throw new ClaudeTransportError("SDK_PROTOCOL", "도구 인자는 JSON 객체여야 해요.");
-									block.arguments = args;
+									block.arguments = args as JsonObject;
 									events.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: output });
 									break;
 								}

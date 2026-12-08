@@ -1,28 +1,29 @@
 import Constants from "expo-constants";
 import { Image } from "expo-image";
+import { msg, T, useMessages } from "gt-react-native";
 import { View } from "react-native";
-import { WEAVRA_PRODUCT_VERSION } from "@t3tools/shared/product";
 
-import { AppText as Text } from "./AppText";
+import { AppText as Text } from "./ui/AppText";
+import { T3_CODE_BRAND_MARK_SOURCE } from "./brandAssets";
 
 const appVariant = Constants.expoConfig?.extra?.appVariant;
-const BRAND_MARK_SOURCE =
+const DEFAULT_STAGE_LABEL =
   appVariant === "development"
-    ? require("../../../../assets/dev/blueprint-ios-1024.png")
+    ? msg({ context: "app release stage badge" })`Dev`
     : appVariant === "preview"
-      ? require("../../../../assets/nightly/nightly-ios-1024.png")
-      : require("../../../../assets/prod/black-ios-1024.png");
-const DEFAULT_STAGE_LABEL = WEAVRA_PRODUCT_VERSION;
+      ? msg({ context: "app release stage badge" })`Preview`
+      : msg({ context: "app release stage badge" })`Beta`;
 
 export function BrandMark(props: { readonly compact?: boolean; readonly stageLabel?: string }) {
+  const m = useMessages();
   const compact = props.compact ?? false;
   const iconSize = compact ? 32 : 44;
-  const stageLabel = props.stageLabel ?? DEFAULT_STAGE_LABEL;
+  const stageLabel = props.stageLabel ?? m(DEFAULT_STAGE_LABEL);
 
   return (
     <View className="flex-row items-center gap-3">
       <Image
-        source={BRAND_MARK_SOURCE}
+        source={T3_CODE_BRAND_MARK_SOURCE}
         accessibilityIgnoresInvertColors
         style={{
           width: iconSize,
@@ -32,7 +33,7 @@ export function BrandMark(props: { readonly compact?: boolean; readonly stageLab
       />
       <View className="gap-1">
         <View className="flex-row items-center gap-2">
-          <Text className="text-lg font-t3-bold tracking-[-0.4px] text-foreground">Weavra</Text>
+          <Text className="text-lg font-t3-bold tracking-[-0.4px] text-foreground">T3 Code</Text>
           <View className="rounded-full bg-subtle px-2 py-1">
             <Text className="text-3xs font-t3-bold tracking-[1.1px] uppercase text-foreground-muted">
               {stageLabel}
@@ -41,7 +42,7 @@ export function BrandMark(props: { readonly compact?: boolean; readonly stageLab
         </View>
         {!compact ? (
           <Text className="text-xs font-medium text-foreground-muted">
-            Mobile control surface for your live coding environments
+            <T>Mobile control surface for your live coding environments</T>
           </Text>
         ) : null}
       </View>

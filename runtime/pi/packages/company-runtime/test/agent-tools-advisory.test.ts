@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkerTools, trustedReviewEvidenceRefs, WORKER_FILE_TOOLS } from "../src/agent-tools.ts";
 import { classifyRequest } from "../src/classification.ts";
@@ -102,7 +102,7 @@ async function workerTools(request: AgentExecutionRequest, config: RuntimeConfig
 	const tool = worker.tools.find((candidate) => candidate.name === "runtime_request_check");
 	const requestCheck = async () => {
 		if (!tool) throw new Error("runtime_request_check is not exposed");
-		return await tool.execute("call", { id: "acceptance" }, signal, undefined, {} as ExtensionContext);
+		return await tool.execute("call", { id: "acceptance" }, signal, undefined, {} as ExtensionToolContext);
 	};
 	return { worker, tool, requestCheck };
 }

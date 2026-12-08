@@ -51,4 +51,3 @@ For authentication and a first session, see [Quickstart](quickstart.md). The can
 
 ## Development
 
-- [Development](development.md) - local setup, project structure, and debugging.

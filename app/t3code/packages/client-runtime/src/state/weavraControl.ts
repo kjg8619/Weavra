@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   ProjectId,
+  type WeavraControlInput,
   WeavraComplexDraft,
   WeavraComplexExecution,
   WeavraControlMutation,
@@ -18,10 +19,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { Atom } from "effect/unstable/reactivity";
+import { Atom } from "effect/reactivity";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
-import { request, subscribeDynamicWithSession } from "../rpc/client.ts";
+import { requestInSession, subscribeDynamicWithSession } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createEnvironmentRpcCommand, followStreamInEnvironment } from "./runtime.ts";
 import {
@@ -91,16 +92,17 @@ export const makeEnvironmentWeavraControlState = Effect.fn("EnvironmentWeavraCon
     // The first emission of every subscription is the server's cached value: historical only.
     let historicalFirst = false;
     const state = yield* SubscriptionRef.make(current);
-    const update = (next: Omit<WeavraControlViewState, "capabilityInventory">) =>
-      Effect.gen(function* () {
-        if (cache.owner !== owner) return;
-        if (next.observation.stale || next.observation.status !== "CONNECTED") {
-          inventory.stale(next.observation.state === null);
-        }
-        current = { ...next, capabilityInventory: inventory.view(performance.now()) };
-        cache.observation = next.observation;
-        yield* SubscriptionRef.set(state, current);
-      });
+    const update = Effect.fn("WeavraControlState.update")(function* (
+      next: Omit<WeavraControlViewState, "capabilityInventory">,
+    ) {
+      if (cache.owner !== owner) return;
+      if (next.observation.stale || next.observation.status !== "CONNECTED") {
+        inventory.stale(next.observation.state === null);
+      }
+      current = { ...next, capabilityInventory: inventory.view(performance.now()) };
+      cache.observation = next.observation;
+      yield* SubscriptionRef.set(state, current);
+    });
     const unavailable = () =>
       update({
         ...current,
@@ -137,7 +139,7 @@ export const makeEnvironmentWeavraControlState = Effect.fn("EnvironmentWeavraCon
             return yield* Effect.never;
           producer = session;
           inventory.restart();
-          const supported = config?.environment.capabilities.weavraControl === true;
+          const supported = config?.environment.capabilities.weavraProjectSetup === true;
           yield* update({
             support: supported ? "supported" : "unsupported",
             observation: { ...current.observation, status: "RECONNECTING", stale: true },
@@ -276,25 +278,26 @@ export function createEnvironmentWeavraControlCommand<R, E>(
   return createEnvironmentRpcCommand(runtime, {
     label: "environment-command:weavra:control",
     tag: WS_METHODS.weavraControl,
-    execute: (input) =>
-      Effect.gen(function* () {
-        const supervisor = yield* EnvironmentSupervisor;
-        const session = yield* SubscriptionRef.get(supervisor.session);
-        if (Option.isNone(session)) {
-          return yield* Effect.fail(new WeavraControlTransportError({ code: "TRANSPORT_CLOSED" }));
-        }
-        const config = yield* session.value.initialConfig.pipe(Effect.orElseSucceed(() => null));
-        const active = yield* SubscriptionRef.get(supervisor.session);
-        if (Option.isNone(active) || active.value !== session.value) {
-          return yield* Effect.fail(new WeavraControlTransportError({ code: "TRANSPORT_CLOSED" }));
-        }
-        if (config?.environment.capabilities.weavraControl !== true) {
-          return yield* Effect.fail(
-            new WeavraControlTransportError({ code: "INCOMPATIBLE_CAPABILITIES" }),
-          );
-        }
-        return yield* request(WS_METHODS.weavraControl, input);
-      }),
+    execute: Effect.fn("WeavraControlCommand.execute")(function* (input: WeavraControlInput) {
+      const supervisor = yield* EnvironmentSupervisor;
+      const session = yield* SubscriptionRef.get(supervisor.session);
+      if (Option.isNone(session)) {
+        return yield* new WeavraControlTransportError({ code: "TRANSPORT_CLOSED" });
+      }
+      const config = yield* session.value.initialConfig.pipe(Effect.orElseSucceed(() => null));
+      const active = yield* SubscriptionRef.get(supervisor.session);
+      if (Option.isNone(active) || active.value !== session.value) {
+        return yield* new WeavraControlTransportError({ code: "TRANSPORT_CLOSED" });
+      }
+      if (config?.environment.capabilities.weavraProjectSetup !== true) {
+        return yield* new WeavraControlTransportError({ code: "INCOMPATIBLE_CAPABILITIES" });
+      }
+      const result = yield* requestInSession(session.value, WS_METHODS.weavraControl, input);
+      const current = yield* SubscriptionRef.get(supervisor.session);
+      if (Option.getOrUndefined(current) !== session.value)
+        return yield* new WeavraControlTransportError({ code: "TRANSPORT_CLOSED" });
+      return result;
+    }),
   });
 }
 

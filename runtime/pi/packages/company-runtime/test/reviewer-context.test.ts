@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createWorkerTools, WORKER_FILE_TOOLS } from "../src/agent-tools.ts";
 import { fileDigest } from "../src/anchored-edit.ts";
@@ -144,7 +144,7 @@ async function tools(input: AgentExecutionRequest) {
 		async call(name: string, parameters: Record<string, unknown>) {
 			const tool = worker.tools.find((item) => item.name === name);
 			if (!tool) throw new Error("Tool unavailable");
-			const result = await tool.execute(name, parameters, signal, undefined, {} as ExtensionContext);
+			const result = await tool.execute(name, parameters, signal, undefined, {} as ExtensionToolContext);
 			return result.content
 				.filter((part) => part.type === "text")
 				.map((part) => part.text)

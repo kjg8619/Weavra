@@ -1,14 +1,14 @@
 import {
   CommandId,
   WeavraTaskRunMetadata,
-  type ProviderRuntimeEvent,
+  type RunId,
   type ThreadId,
   type WeavraTask,
   type WeavraTaskId,
   type WeavraTaskSetCommand,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -16,17 +16,23 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
-import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
-import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
-import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as Receipts from "../persistence/OrchestrationCommandReceipts.ts";
+
 import {
+  dispatchTaskTransition,
   listWeavraOwnership,
   listWeavraTasks,
-} from "../orchestration/Layers/WeavraTaskProjection.ts";
+} from "../weavra/TaskPersistence.ts";
 import { ProcessRunner } from "../processRunner.ts";
 
 export class WorkspaceOwnershipError extends Schema.TaggedError<WorkspaceOwnershipError>()(
@@ -78,8 +84,8 @@ export interface WorkspaceOperationInput {
   readonly sharedMetadataTarget?: string;
   /** Captured before a command enters a queue, never supplied by a network client. */
   readonly admission?: WorkspaceAdmission;
-  /** Durable orchestration-event fence for commands already waiting in a reactor queue. */
-  readonly eventSequence?: number;
+  /** Durable ownership watermark captured before an operation enters the v2 outbox. */
+  readonly ownershipSequence?: number;
 }
 
 export interface WorkspaceOperationToken {
@@ -114,10 +120,14 @@ const currentOperations = Context.Reference<ReadonlyArray<WorkspaceOperationToke
   "t3/workspace/currentOperations",
   { defaultValue: () => [] },
 );
+export const QueuedOwnershipSequence = Context.Reference<number | undefined>(
+  "t3/workspace/QueuedOwnershipSequence",
+  { defaultValue: () => undefined },
+);
 const currentTaskControl = Context.Reference<
   { readonly taskId: WeavraTaskId; readonly generation: number } | undefined
 >("t3/workspace/currentTaskControl", { defaultValue: () => undefined });
-const currentTaskAnalysis = Context.Reference<
+export const currentTaskAnalysis = Context.Reference<
   | {
       readonly taskId: WeavraTaskId;
       readonly generation: number;
@@ -131,13 +141,17 @@ export const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const sql = yield* SqlClient.SqlClient;
-  const environmentId = yield* (yield* ServerEnvironment).getEnvironmentId;
-  const crypto = yield* Crypto.Crypto;
+  const environmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
+  const random = yield* SecureRandom.SecureRandom;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const environment = yield* ServerEnvironmentIdentity;
+  const eventsStore = yield* EventStore.EventStoreV2;
+  const receipts = yield* Receipts.OrchestrationCommandReceiptRepository;
   const processes = yield* ProcessRunner;
   const mutex = yield* Semaphore.make(1);
+  const taskChanges = yield* PubSub.sliding<WeavraTaskId>(64);
   const operations = new Map<WorkspaceOperationToken, Operation>();
-  const consumers = new Map<string, ReadonlySet<ProviderRuntimeEvent["type"]>>();
-  const events = new Map<string, WorkspaceOperationToken>();
   const drainedGenerations = new Map<WeavraTaskId, number>();
   const fail = (cwd: string, reason: WorkspaceOwnershipError["reason"], detail: string) =>
     new WorkspaceOwnershipError({ cwd, reason, detail });
@@ -148,12 +162,12 @@ export const make = Effect.gen(function* () {
       detail: "Ownership could not be established.",
       cause,
     });
-  const owners = listWeavraOwnership.pipe(
+  const owners = listWeavraOwnership().pipe(
     Effect.provideService(SqlClient.SqlClient, sql),
     Effect.map((rows) => rows.filter((row) => row.environmentId === environmentId)),
     Effect.mapError(unavailable("")),
   );
-  const tasks = listWeavraTasks.pipe(
+  const tasks = listWeavraTasks().pipe(
     Effect.provideService(SqlClient.SqlClient, sql),
     Effect.map((rows) => rows.filter((row) => row.environmentId === environmentId)),
     Effect.mapError(unavailable("")),
@@ -176,7 +190,9 @@ export const make = Effect.gen(function* () {
       .realPath(absolute)
       .pipe(
         Effect.catch((error) =>
-          error.reason._tag === "NotFound" && path.dirname(absolute) !== absolute
+          error._tag == "PlatformError" &&
+          error.reason._tag === "NotFound" &&
+          path.dirname(absolute) !== absolute
             ? canonicalize(path.dirname(absolute)).pipe(
                 Effect.map((parent) => path.join(parent, path.basename(absolute))),
               )
@@ -202,18 +218,18 @@ export const make = Effect.gen(function* () {
   const resolveTarget = Effect.fn("WorkspaceOwnership.resolveTarget")(function* (
     threadId: ThreadId,
   ) {
-    const query = yield* ProjectionSnapshotQuery;
-    const thread = yield* query.getThreadShellById(threadId).pipe(Effect.mapError(unavailable("")));
-    if (Option.isNone(thread))
-      return yield* fail("", "target-changed", "The thread is unavailable.");
-    const project = yield* query
-      .getProjectShellById(thread.value.projectId)
+    const thread = yield* projections
+      .getThreadShell(threadId)
+      .pipe(Effect.mapError(unavailable("")));
+    if (thread === null) return yield* fail("", "target-changed", "The thread is unavailable.");
+    const project = yield* projects
+      .getShell(thread.projectId)
       .pipe(Effect.mapError(unavailable("")));
     if (Option.isNone(project))
       return yield* fail("", "target-changed", "The project is unavailable.");
     const target = {
       workspaceRoot: project.value.workspaceRoot,
-      worktreePath: thread.value.worktreePath,
+      worktreePath: thread.worktreePath,
     };
     const canonicalCwd = yield* canonicalize(target.worktreePath ?? target.workspaceRoot);
     const projectRoot = yield* canonicalize(target.workspaceRoot);
@@ -277,11 +293,11 @@ export const make = Effect.gen(function* () {
     const inherited = yield* currentOperations;
     const origin = inherited
       .map((token) => operations.get(token))
-      .findLast((operation) => operation?.input.eventSequence !== undefined);
+      .findLast((operation) => operation?.input.ownershipSequence !== undefined);
     return {
       ...input,
-      ...(input.eventSequence === undefined && origin?.input.eventSequence !== undefined
-        ? { eventSequence: origin.input.eventSequence }
+      ...(input.ownershipSequence === undefined && origin?.input.ownershipSequence !== undefined
+        ? { ownershipSequence: origin.input.ownershipSequence }
         : {}),
       ...(input.threadId === undefined && origin?.input.threadId !== undefined
         ? { threadId: origin.input.threadId }
@@ -371,6 +387,20 @@ export const make = Effect.gen(function* () {
               "stale",
               "Controlled analysis authority no longer matches the active task.",
             );
+          const owner = (yield* owners).find((entry) => entry.canonicalCwd === cwd);
+          if (
+            owner?.taskId !== task.id ||
+            owner.generation !== analysis.generation ||
+            owner.state !== "analysis" ||
+            owner.pendingExecutionId !== null
+          )
+            return yield* fail(
+              cwd,
+              "stale",
+              "The durable checkout owner no longer matches controlled analysis authority.",
+            );
+          // A persisted run may outlive a change to the thread's checkout binding.
+          yield* assertTarget(task);
           const token: WorkspaceOperationToken = {
             id: Symbol("task-analysis-provider"),
             cwd,
@@ -408,13 +438,11 @@ export const make = Effect.gen(function* () {
             );
         }
         const rows = yield* owners;
-        if (input.eventSequence !== undefined) {
-          const changes = yield* sql<{ readonly cwd: string; readonly threadId: string }>`
-            SELECT DISTINCT json_extract(payload_json, '$.task.checkout.canonicalCwd') AS cwd,
-              json_extract(payload_json, '$.task.threadId') AS "threadId"
-            FROM orchestration_events
-            WHERE sequence > ${input.eventSequence} AND event_type = 'thread.weavra-task-set'
-              AND json_extract(payload_json, '$.task.environmentId') = ${environmentId}
+        if (input.ownershipSequence !== undefined) {
+          const changes = yield* sql<{ readonly cwd: string; readonly threadId: string | null }>`
+            SELECT DISTINCT canonical_cwd AS cwd, thread_id AS "threadId"
+            FROM weavra_ownership_changes
+            WHERE environment_id = ${environmentId} AND sequence > ${input.ownershipSequence}
           `.pipe(Effect.mapError(unavailable(cwd)));
           for (const change of changes) {
             if (parent?.paths.some((root) => overlaps(root, change.cwd))) continue;
@@ -497,22 +525,24 @@ export const make = Effect.gen(function* () {
       }),
     );
   });
-  const use = <A, E, R>(token: WorkspaceOperationToken, effect: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      const inherited = yield* currentOperations;
-      return yield* Effect.acquireUseRelease(
-        mutex.withPermit(
-          Effect.gen(function* () {
-            const operation = operations.get(token);
-            if (!operation)
-              return yield* fail(token.cwd, "stale", "The operation token has expired.");
-            operation.references++;
-          }),
-        ),
-        () => effect.pipe(Effect.provideService(currentOperations, [...inherited, token])),
-        () => release(token),
-      );
-    });
+  const use = Effect.fn("WorkspaceOwnership.use")(function* <A, E, R>(
+    token: WorkspaceOperationToken,
+    effect: Effect.Effect<A, E, R>,
+  ) {
+    const inherited = yield* currentOperations;
+    return yield* Effect.acquireUseRelease(
+      mutex.withPermit(
+        Effect.gen(function* () {
+          const operation = operations.get(token);
+          if (!operation)
+            return yield* fail(token.cwd, "stale", "The operation token has expired.");
+          operation.references++;
+        }),
+      ),
+      () => effect.pipe(Effect.provideService(currentOperations, [...inherited, token])),
+      () => release(token),
+    );
+  });
   const withOperation = <A, E, R>(input: WorkspaceOperationInput, effect: Effect.Effect<A, E, R>) =>
     Effect.acquireUseRelease(acquire(input), (token) => use(token, effect), release);
   const acquireIndependent = (input: WorkspaceOperationInput) =>
@@ -526,30 +556,37 @@ export const make = Effect.gen(function* () {
     effect: Effect.Effect<A, E, R>,
   ) => Effect.acquireUseRelease(acquireIndependent(input), (token) => use(token, effect), release);
   /** Retain the admitted operation before handing work to another queue/fiber. */
-  const bind = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      const inherited = yield* currentOperations;
-      const token = inherited.findLast((candidate) => operations.has(candidate));
-      if (!token) return effect;
-      const operation = operations.get(token);
-      if (!operation) return effect;
-      operation.references++;
-      return use(token, effect).pipe(Effect.ensuring(release(token)));
-    });
+  const bind = Effect.fn("WorkspaceOwnership.bind")(function* <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) {
+    const inherited = yield* currentOperations;
+    const token = inherited.findLast((candidate) => operations.has(candidate));
+    if (!token) return effect;
+    const operation = operations.get(token);
+    if (!operation) return effect;
+    operation.references++;
+    return use(token, effect).pipe(Effect.ensuring(release(token)));
+  });
 
-  const setTask = (command: WeavraTaskSetCommand) =>
-    Effect.gen(function* () {
-      if (command.task.environmentId !== environmentId)
-        return yield* fail(
-          command.task.checkout.canonicalCwd,
-          "target-changed",
-          "The task belongs to another server environment.",
-        );
-      const engine = yield* OrchestrationEngineService;
-      return yield* engine
-        .dispatch(command)
-        .pipe(Effect.mapError(unavailable(command.task.checkout.canonicalCwd)));
-    });
+  const setTask = Effect.fn("WorkspaceOwnership.setTask")(function* (
+    command: WeavraTaskSetCommand,
+  ) {
+    if (command.task.environmentId !== environmentId)
+      return yield* fail(
+        command.task.checkout.canonicalCwd,
+        "target-changed",
+        "The task belongs to another server environment.",
+      );
+    const result = yield* dispatchTaskTransition(command).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.provideService(ServerEnvironmentIdentity, environment),
+      Effect.provideService(EventStore.EventStoreV2, eventsStore),
+      Effect.provideService(Receipts.OrchestrationCommandReceiptRepository, receipts),
+      Effect.mapError(unavailable(command.task.checkout.canonicalCwd)),
+    );
+    yield* PubSub.publish(taskChanges, command.task.id);
+    return result;
+  });
   const transition = Effect.fn("WorkspaceOwnership.transition")(function* (
     task: WeavraTask,
     state: WeavraTask["ownership"]["state"],
@@ -570,7 +607,7 @@ export const make = Effect.gen(function* () {
     };
     yield* setTask({
       type: "thread.weavra-task.set",
-      commandId: CommandId.make(`ownership:${yield* crypto.randomUUIDv4}`),
+      commandId: CommandId.make(`ownership:${yield* random.uuidV4()}`),
       threadId: task.threadId,
       expectedRevision: task.revision,
       expectedOwnershipGeneration: task.ownership.generation,
@@ -600,10 +637,16 @@ export const make = Effect.gen(function* () {
         "The thread's selected checkout changed.",
       );
   });
-  const closeAdmission = (taskId: WeavraTaskId) =>
+  const closeAdmission = (taskId: WeavraTaskId, expectedRevision?: number) =>
     mutex.withPermit(
       Effect.gen(function* () {
         const task = yield* taskById(taskId);
+        if (expectedRevision !== undefined && task.revision !== expectedRevision)
+          return yield* fail(
+            task.checkout.canonicalCwd,
+            "stale",
+            "The task changed before closing analysis admission.",
+          );
         if (task.ownership.state === "draining") return task;
         if (task.ownership.state !== "analysis")
           return yield* fail(
@@ -739,110 +782,54 @@ export const make = Effect.gen(function* () {
         return yield* transition(task, "runtime");
       }),
     );
-  const releaseAfterCleanup = <E, R>(
+  const releaseAfterCleanup = Effect.fn("WorkspaceOwnership.releaseAfterCleanup")(function* <E, R>(
     taskId: WeavraTaskId,
     probe: Effect.Effect<RuntimeCleanupEvidence, E, R>,
-  ) =>
-    Effect.gen(function* () {
-      const before = yield* taskById(taskId);
-      const evidence = yield* probe;
-      return yield* mutex.withPermit(
-        Effect.gen(function* () {
-          const task = yield* taskById(taskId);
-          const receipt = task.execution?.receipt;
-          const terminalReceipt =
-            receipt?.status === "FOUND" &&
-            (receipt.run !== null
-              ? ["COMPLETED", "CANCELLED", "FAILED", "BLOCKED", "INTERRUPTED"].includes(
-                  receipt.run.status,
-                )
-              : ["START_FAILED", "INTERRUPTED_BEFORE_START"].includes(
-                  receipt.admission.outcome.status,
-                ));
-          if (
-            task.revision !== before.revision ||
-            !terminalReceipt ||
-            (receipt?.status === "FOUND" && receipt.admission.cleanup === "UNCONFIRMED") ||
-            task.execution?.binding.executionId !== evidence.executionId ||
-            !evidence.runtimeIdle ||
-            evidence.activeAgentCount !== 0 ||
-            evidence.writerPresent ||
-            (yield* relevant(task)).length !== 0 ||
-            (yield* fs
-              .exists(path.join(task.checkout.canonicalCwd, ".ai", "writer.lock"))
-              .pipe(Effect.mapError(unavailable(task.checkout.canonicalCwd))))
-          )
-            return yield* fail(
-              task.checkout.canonicalCwd,
-              "cleanup-unproven",
-              "Runtime cleanup and writer release must both be observed for this exact execution.",
-            );
-          return yield* transition(task, "released");
-        }),
-      );
-    });
-  const registerEventConsumer = (
-    name: string,
-    types: ReadonlyArray<ProviderRuntimeEvent["type"]>,
-  ) =>
-    Effect.acquireRelease(
-      Effect.sync(() => {
-        consumers.set(name, new Set(types));
-      }),
-      () =>
-        Effect.sync(() => {
-          consumers.delete(name);
-        }),
-    );
-  const retainProviderEvent = Effect.fn("WorkspaceOwnership.retainProviderEvent")(function* (
-    event: ProviderRuntimeEvent,
   ) {
-    yield* mutex.withPermit(
+    const before = yield* taskById(taskId);
+    const evidence = yield* probe;
+    return yield* mutex.withPermit(
       Effect.gen(function* () {
-        const parent = [...operations.values()].find(
-          (operation) =>
-            operation.input.kind === "provider" && operation.input.threadId === event.threadId,
-        );
-        if (!parent) return;
-        for (const [consumer, types] of consumers) {
-          if (!types.has(event.type)) continue;
-          const key = `${consumer}:${event.eventId}`;
-          if (events.has(key)) continue;
-          const token = { ...parent.token, id: Symbol(key) };
-          operations.set(token, {
-            token,
-            input: { ...parent.input, kind: "checkpoint" },
-            paths: parent.paths,
-            commonDir: parent.commonDir,
-            ...(parent.controlledAnalysis !== undefined
-              ? { controlledAnalysis: parent.controlledAnalysis }
-              : {}),
-            references: 1,
-            done: yield* Deferred.make<void>(),
-          });
-          events.set(key, token);
-        }
+        const task = yield* taskById(taskId);
+        const receipt = task.execution?.receipt;
+        const terminalReceipt =
+          receipt?.status === "FOUND" &&
+          (receipt.run !== null
+            ? ["COMPLETED", "CANCELLED", "FAILED", "BLOCKED", "INTERRUPTED"].includes(
+                receipt.run.status,
+              )
+            : ["START_FAILED", "INTERRUPTED_BEFORE_START"].includes(
+                receipt.admission.outcome.status,
+              ));
+        if (
+          task.revision !== before.revision ||
+          !terminalReceipt ||
+          (receipt?.status === "FOUND" &&
+            receipt.admission.cleanup !== "CONFIRMED" &&
+            !(receipt.run === null && receipt.admission.cleanup === "NOT_STARTED")) ||
+          task.execution?.binding.executionId !== evidence.executionId ||
+          !evidence.runtimeIdle ||
+          evidence.activeAgentCount !== 0 ||
+          evidence.writerPresent ||
+          (yield* relevant(task)).length !== 0 ||
+          (yield* fs
+            .exists(path.join(task.checkout.canonicalCwd, ".ai", "writer.lock"))
+            .pipe(Effect.mapError(unavailable(task.checkout.canonicalCwd))))
+        )
+          return yield* fail(
+            task.checkout.canonicalCwd,
+            "cleanup-unproven",
+            "Runtime cleanup and writer release must both be observed for this exact execution.",
+          );
+        return yield* transition(task, "released");
       }),
     );
   });
-  const withProviderEvent = <A, E, R>(
-    consumer: string,
-    event: ProviderRuntimeEvent,
-    effect: Effect.Effect<A, E, R>,
-  ) =>
-    Effect.suspend(() => {
-      const key = `${consumer}:${event.eventId}`;
-      const token = events.get(key);
-      if (!token) return effect;
-      return use(token, effect).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            events.delete(key);
-          }).pipe(Effect.andThen(release(token))),
-        ),
-      );
-    });
-  const withControlOperation = <A, E, R>(
+  const withControlOperation = Effect.fn("WorkspaceOwnership.withControlOperation")(function* <
+    A,
+    E,
+    R,
+  >(
     cwd: string,
     request: {
       readonly type: string;
@@ -850,104 +837,103 @@ export const make = Effect.gen(function* () {
       readonly metadata?: WeavraTaskRunMetadata;
     },
     run: (task: WeavraTask | undefined) => Effect.Effect<A, E, R>,
-  ) =>
-    Effect.gen(function* () {
-      const authority = yield* currentTaskControl;
-      if (authority === undefined) {
-        if (request.type === "workflow.recover")
-          return yield* fail(cwd, "owned", "Recovery requires explicit confirmed task authority.");
-        return yield* withFreshOperation({ cwd, kind: "write" }, run(undefined));
-      }
-      const canonicalCwd = yield* canonicalize(cwd);
-      return yield* Effect.acquireUseRelease(
-        mutex.withPermit(
-          Effect.gen(function* () {
-            const task = yield* taskById(authority.taskId);
-            if (
-              task.ownership.generation !== authority.generation ||
-              task.checkout.canonicalCwd !== canonicalCwd ||
-              task.ownership.state === "released"
-            )
-              return yield* fail(cwd, "stale", "The task-control authority is stale.");
-            switch (request.type) {
-              case "workflow.prepare":
-                if (
-                  !["analysis", "draining"].includes(task.ownership.state) ||
-                  task.execution?.confirmCommandId != null
-                )
-                  return yield* fail(cwd, "owned", "Preparation is closed for this execution.");
-                break;
-              case "workflow.confirm":
-                if (task.ownership.state !== "runtime" || task.execution?.confirmCommandId == null)
-                  return yield* fail(
-                    cwd,
-                    "not-drained",
-                    "Persist confirmation intent and transfer ownership before confirming.",
-                  );
-                break;
-              case "workflow.recover": {
-                const receipt = task.execution?.receipt;
-                if (
-                  task.ownership.state !== "reconciling" ||
-                  task.execution?.confirmCommandId == null ||
-                  receipt?.status !== "FOUND" ||
-                  request.metadata === undefined ||
-                  !Schema.toEquivalence(WeavraTaskRunMetadata)(
-                    request.metadata,
-                    receipt.admission.metadata,
-                  )
-                )
-                  return yield* fail(
-                    cwd,
-                    "target-changed",
-                    "Recovery requires this task's confirmed, known execution in reconciliation.",
-                  );
-                break;
-              }
-              case "workflow.cancel":
-              case "approval.resolve": {
-                const receipt = task.execution?.receipt;
-                if (
-                  request.runId === undefined ||
-                  !["runtime", "reconciling"].includes(task.ownership.state) ||
-                  receipt?.status !== "FOUND" ||
-                  receipt.run?.runId !== request.runId
-                )
-                  return yield* fail(
-                    cwd,
-                    "target-changed",
-                    "The control request does not name this task's observed Run.",
-                  );
-                break;
-              }
-              default:
+  ) {
+    const authority = yield* currentTaskControl;
+    if (authority === undefined) {
+      if (request.type === "workflow.recover")
+        return yield* fail(cwd, "owned", "Recovery requires explicit confirmed task authority.");
+      return yield* withFreshOperation({ cwd, kind: "write" }, run(undefined));
+    }
+    const canonicalCwd = yield* canonicalize(cwd);
+    return yield* Effect.acquireUseRelease(
+      mutex.withPermit(
+        Effect.gen(function* () {
+          const task = yield* taskById(authority.taskId);
+          if (
+            task.ownership.generation !== authority.generation ||
+            task.checkout.canonicalCwd !== canonicalCwd ||
+            task.ownership.state === "released"
+          )
+            return yield* fail(cwd, "stale", "The task-control authority is stale.");
+          switch (request.type) {
+            case "workflow.prepare":
+              if (
+                !["analysis", "draining"].includes(task.ownership.state) ||
+                task.execution?.confirmCommandId != null
+              )
+                return yield* fail(cwd, "owned", "Preparation is closed for this execution.");
+              break;
+            case "workflow.confirm":
+              if (task.ownership.state !== "runtime" || task.execution?.confirmCommandId == null)
                 return yield* fail(
                   cwd,
-                  "owned",
-                  "This mutation is unrelated to the controlled task.",
+                  "not-drained",
+                  "Persist confirmation intent and transfer ownership before confirming.",
                 );
+              break;
+            case "workflow.recover": {
+              const receipt = task.execution?.receipt;
+              if (
+                task.ownership.state !== "reconciling" ||
+                task.execution?.confirmCommandId == null ||
+                receipt?.status !== "FOUND" ||
+                request.metadata === undefined ||
+                !Schema.toEquivalence(WeavraTaskRunMetadata)(
+                  request.metadata,
+                  receipt.admission.metadata,
+                )
+              )
+                return yield* fail(
+                  cwd,
+                  "target-changed",
+                  "Recovery requires this task's confirmed, known execution in reconciliation.",
+                );
+              break;
             }
-            const token: WorkspaceOperationToken = {
-              id: Symbol("task-control"),
-              cwd: canonicalCwd,
-              generation: authority.generation,
-            };
-            operations.set(token, {
-              token,
-              input: { cwd: canonicalCwd, kind: "control", threadId: task.threadId },
-              paths: [canonicalCwd],
-              commonDir: null,
-              references: 1,
-              done: yield* Deferred.make<void>(),
-            });
-            return { task, token };
-          }),
-        ),
-        // Control admission must not become a nested App filesystem/provider write permit.
-        ({ task }) => run(task),
-        ({ token }) => release(token),
-      );
-    });
+            case "workflow.cancel":
+            case "approval.resolve": {
+              const receipt = task.execution?.receipt;
+              if (
+                request.runId === undefined ||
+                !["runtime", "reconciling"].includes(task.ownership.state) ||
+                receipt?.status !== "FOUND" ||
+                receipt.run?.runId !== request.runId
+              )
+                return yield* fail(
+                  cwd,
+                  "target-changed",
+                  "The control request does not name this task's observed Run.",
+                );
+              break;
+            }
+            default:
+              return yield* fail(
+                cwd,
+                "owned",
+                "This mutation is unrelated to the controlled task.",
+              );
+          }
+          const token: WorkspaceOperationToken = {
+            id: Symbol("task-control"),
+            cwd: canonicalCwd,
+            generation: authority.generation,
+          };
+          operations.set(token, {
+            token,
+            input: { cwd: canonicalCwd, kind: "control", threadId: task.threadId },
+            paths: [canonicalCwd],
+            commonDir: null,
+            references: 1,
+            done: yield* Deferred.make<void>(),
+          });
+          return { task, token };
+        }),
+      ),
+      // Control admission must not become a nested App filesystem/provider write permit.
+      ({ task }) => run(task),
+      ({ token }) => release(token),
+    );
+  });
   return {
     environmentId,
     canonicalize,
@@ -961,10 +947,55 @@ export const make = Effect.gen(function* () {
     withFreshOperation,
     bind,
     taskById,
+    subscribeTaskChanges: PubSub.subscribe(taskChanges).pipe(Effect.map(Stream.fromSubscription)),
     closeAdmission,
     drain,
     markRuntime,
     releaseAfterCleanup,
+    rebindAnalysisCheckout: <E, R>(
+      taskId: WeavraTaskId,
+      expectedRevision: number,
+      rebind: (task: WeavraTask) => Effect.Effect<WeavraTask["checkout"], E, R>,
+    ) =>
+      mutex.withPermit(
+        Effect.gen(function* () {
+          const task = yield* taskById(taskId);
+          const cwd = task.checkout.canonicalCwd;
+          if (task.revision !== expectedRevision)
+            return yield* fail(cwd, "stale", "The task revision changed.");
+          if (
+            task.phase !== "analysis" ||
+            task.ownership.state !== "analysis" ||
+            task.execution !== null ||
+            (yield* relevant(task)).length !== 0
+          )
+            return yield* fail(cwd, "not-drained", "The checkout is not idle in analysis.");
+          yield* assertTarget(task);
+          const checkout = yield* rebind(task);
+          yield* assertTarget(task);
+          if (
+            checkout.canonicalCwd !== cwd ||
+            checkout.repositoryRoot !== task.checkout.repositoryRoot
+          )
+            return yield* fail(cwd, "target-changed", "The baseline changed checkout identity.");
+          const next: WeavraTask = {
+            ...task,
+            checkout,
+            revision: task.revision + 1,
+            ownership: { state: "analysis", generation: task.ownership.generation + 1 },
+            updatedAt: DateTime.formatIso(yield* DateTime.now),
+          };
+          yield* setTask({
+            type: "thread.weavra-task.set",
+            commandId: CommandId.make(`baseline:${yield* random.uuidV4()}`),
+            threadId: task.threadId,
+            expectedRevision: task.revision,
+            expectedOwnershipGeneration: task.ownership.generation,
+            task: next,
+          });
+          return next;
+        }),
+      ),
     reconcile: (taskId: WeavraTaskId) =>
       mutex.withPermit(
         Effect.gen(function* () {
@@ -978,13 +1009,20 @@ export const make = Effect.gen(function* () {
           return yield* transition(task, "reconciling");
         }),
       ),
-    releaseAnalysis: (taskId: WeavraTaskId) =>
+    releaseAnalysis: (taskId: WeavraTaskId, expectedRevision?: number) =>
       mutex.withPermit(
         Effect.gen(function* () {
           const task = yield* taskById(taskId);
+          if (expectedRevision !== undefined && task.revision !== expectedRevision)
+            return yield* fail(
+              task.checkout.canonicalCwd,
+              "stale",
+              "The task changed before releasing analysis ownership.",
+            );
           if (
             task.execution?.confirmCommandId != null ||
-            !["analysis", "draining"].includes(task.ownership.state) ||
+            task.ownership.state !== "draining" ||
+            drainedGenerations.get(taskId) !== task.ownership.generation ||
             (yield* relevant(task)).length !== 0
           )
             return yield* fail(
@@ -992,6 +1030,7 @@ export const make = Effect.gen(function* () {
               "cleanup-unproven",
               "Only an unconfirmed, drained analysis can release without Runtime cleanup.",
             );
+          yield* assertTarget(task);
           return yield* transition(task, "released");
         }),
       ),
@@ -1021,6 +1060,9 @@ export const make = Effect.gen(function* () {
             );
           const selected = yield* resolveTarget(command.threadId);
           if (
+            selected.projectId !== command.task.projectId ||
+            selected.target.workspaceRoot !== command.task.target.workspaceRoot ||
+            selected.target.worktreePath !== command.task.target.worktreePath ||
             selected.canonicalCwd !== command.task.checkout.canonicalCwd ||
             selected.repositoryRoot !== command.task.checkout.repositoryRoot
           )
@@ -1028,6 +1070,12 @@ export const make = Effect.gen(function* () {
               selected.canonicalCwd,
               "target-changed",
               "The selected checkout has changed.",
+            );
+          if (previous === undefined && (yield* relevant(command.task)).length !== 0)
+            return yield* fail(
+              selected.canonicalCwd,
+              "not-drained",
+              "A workspace operation is still active; retry after it settles.",
             );
           return yield* setTask(command);
         }),
@@ -1040,51 +1088,75 @@ export const make = Effect.gen(function* () {
         const operation = operations.get(token);
         if (operation) operation.stop = stop;
       }),
-    registerEventConsumer,
-    retainProviderEvent,
-    withProviderEvent,
     captureAdmission,
+    captureOwnershipSequence: Effect.fn("WorkspaceOwnership.captureOwnershipSequence")(
+      function* () {
+        const [row] = yield* sql<{ readonly sequence: number }>`
+          SELECT COALESCE(MAX(sequence), 0) AS sequence FROM weavra_ownership_changes
+        `.pipe(Effect.mapError(unavailable("")));
+        return row?.sequence ?? 0;
+      },
+    ),
     withControlOperation,
-    /** Persist any task update first; this authority binds the exact current generation. */
-    withTaskControl: <A, E, R>(taskId: WeavraTaskId, effect: Effect.Effect<A, E, R>) =>
-      Effect.gen(function* () {
-        const task = yield* taskById(taskId);
-        yield* assertTarget(task);
-        return yield* effect.pipe(
-          Effect.provideService(currentTaskControl, {
-            taskId,
-            generation: task.ownership.generation,
-          }),
-        );
-      }),
-    withTaskAnalysis: <A, E, R>(
+    /** Bind authority to the revision the caller inspected, not a newer generation. */
+    withTaskControl: Effect.fn("WorkspaceOwnership.withTaskControl")(function* <A, E, R>(
       taskId: WeavraTaskId,
       expectedRevision: number,
       effect: Effect.Effect<A, E, R>,
-    ) =>
-      Effect.gen(function* () {
-        const task = yield* taskById(taskId);
-        yield* assertTarget(task);
-        if (
-          task.revision !== expectedRevision ||
-          task.phase !== "analysis" ||
-          task.ownership.state !== "analysis" ||
-          task.execution?.confirmCommandId != null
-        )
-          return yield* fail(
-            task.checkout.canonicalCwd,
-            "stale",
-            "Only the current unconfirmed analysis task may run a provider turn.",
-          );
-        return yield* effect.pipe(
-          Effect.provideService(currentTaskAnalysis, {
-            taskId,
-            generation: task.ownership.generation,
-            expectedRevision,
-          }),
+    ) {
+      const task = yield* taskById(taskId);
+      yield* assertTarget(task);
+      if (task.revision !== expectedRevision)
+        return yield* fail(
+          task.checkout.canonicalCwd,
+          "stale",
+          "The task changed before acquiring Runtime control authority.",
         );
-      }),
+      return yield* effect.pipe(
+        Effect.provideService(currentTaskControl, {
+          taskId,
+          generation: task.ownership.generation,
+        }),
+      );
+    }),
+    withTaskAnalysis: Effect.fn("WorkspaceOwnership.withTaskAnalysis")(function* <A, E, R>(
+      taskId: WeavraTaskId,
+      expectedRevision: number,
+      effect: Effect.Effect<A, E, R>,
+    ) {
+      const task = yield* taskById(taskId);
+      yield* assertTarget(task);
+      if (
+        task.revision !== expectedRevision ||
+        task.phase !== "analysis" ||
+        task.ownership.state !== "analysis" ||
+        task.execution?.confirmCommandId != null
+      )
+        return yield* fail(
+          task.checkout.canonicalCwd,
+          "stale",
+          "Only the current unconfirmed analysis task may run a provider turn.",
+        );
+      return yield* effect.pipe(
+        Effect.provideService(currentTaskAnalysis, {
+          taskId,
+          generation: task.ownership.generation,
+          expectedRevision,
+        }),
+      );
+    }),
     analysisAuthority: currentTaskAnalysis,
+    withStoredTaskAnalysis: Effect.fn("WorkspaceOwnership.withStoredTaskAnalysis")(function* <
+      A,
+      E,
+      R,
+    >(runId: RunId, cwd: string, effect: Effect.Effect<A, E, R>) {
+      const [admission] = yield* sql<NonNullable<typeof currentTaskAnalysis.Service>>`
+        SELECT task_id AS "taskId", generation, expected_revision AS "expectedRevision"
+        FROM weavra_analysis_admission WHERE run_id = ${runId}
+      `.pipe(Effect.mapError(unavailable(cwd)));
+      return yield* effect.pipe(Effect.provideService(currentTaskAnalysis, admission));
+    }),
     activeAnalysisForThread: (threadId: ThreadId) =>
       tasks.pipe(
         Effect.map((values) =>

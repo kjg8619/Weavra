@@ -53,7 +53,7 @@ describe("layoutWeavraRunGraph", () => {
     );
     expect(new Set(cards.map((card) => card.x))).toEqual(new Set([0]));
     expect(cards.map((card) => card.y)).toEqual(
-      [...cards.map((card) => card.y)].toSorted((a, b) => a - b),
+      cards.map((card) => card.y).toSorted((a, b) => a - b),
     );
     expect(width).toBeLessThanOrEqual(320);
   });

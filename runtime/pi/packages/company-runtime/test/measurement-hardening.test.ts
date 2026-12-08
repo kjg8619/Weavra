@@ -305,6 +305,7 @@ describe("V0.3F hardening: telemetry isolation", () => {
 	const spanOk = (overrides: Partial<TelemetrySpan> = {}): TelemetrySpan => ({
 		startSpan: async <T>(_options: SpanOptions, callback: (span: TelemetrySpan) => T | Promise<T>) =>
 			await callback(spanOk()),
+		addLink: () => {},
 		addEvent: () => {},
 		setAttributes: () => {},
 		setStatus: () => {},

@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkerTools, WORKER_FILE_TOOLS } from "../src/agent-tools.ts";
 import { parseRuntimeConfig, type RuntimeConfig } from "../src/config.ts";
@@ -88,7 +88,7 @@ async function developerTools(
 		assertActive: () => {},
 	});
 	const tool = worker.tools.find((candidate) => candidate.name === "runtime_request_check")!;
-	const requestCheck = (id = "check") => tool.execute("call", { id }, signal, undefined, {} as ExtensionContext);
+	const requestCheck = (id = "check") => tool.execute("call", { id }, signal, undefined, {} as ExtensionToolContext);
 	return { worker, tool, port, signal, requestCheck };
 }
 const text = (result: { content: Array<{ type: string; text?: string }> }) =>

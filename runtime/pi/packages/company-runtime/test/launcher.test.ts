@@ -38,6 +38,7 @@ beforeEach(async () => {
 	extension = join(checkout, "packages/company-runtime/src/extension.ts");
 	cli = join(checkout, "packages/coding-agent/dist/bundle/cli.js");
 	for (const directory of [cwd, bin, dirname(launcher), dirname(cli)]) await mkdir(directory, { recursive: true });
+	await writeFile(join(checkout, "package.json"), '{"type":"module"}');
 	await copyFile(join(packageRoot, "bin/weavra"), launcher);
 	await chmod(launcher, 0o755);
 	await cp(join(packageRoot, "src"), dirname(extension), { recursive: true });

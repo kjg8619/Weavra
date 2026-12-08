@@ -1,7 +1,8 @@
-import type { Api, Model } from "./types.ts";
+import type { AnyModel } from "./types.ts";
 
 export interface ModelsStoreEntry {
-	models: readonly Model<Api>[];
+	/** Persisted models of every type. */
+	models: readonly AnyModel[];
 	/** Explicit catalog URL that owns this cache; legacy unscoped entries are not trusted. */
 	source?: string;
 	/** Unix timestamp from the remote catalog's Last-Modified header. */

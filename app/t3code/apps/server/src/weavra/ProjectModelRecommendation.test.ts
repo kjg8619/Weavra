@@ -4,8 +4,10 @@ import { expect, it } from "vite-plus/test";
 import { parse } from "yaml";
 import { recommendProjectModels } from "./ProjectModelRecommendation.ts";
 
+const decodeProvider = Schema.decodeSync(ServerProvider);
+const decodeOutput = Schema.decodeUnknownSync(WeavraProjectSetupOutput);
 const provider = (id: string, driver = "codex") =>
-  Schema.decodeUnknownSync(ServerProvider)({
+  decodeProvider({
     instanceId: id,
     driver,
     displayName: id,
@@ -29,7 +31,7 @@ const provider = (id: string, driver = "codex") =>
     ],
   });
 const decodeDraft = (input: unknown) => {
-  const value = Schema.decodeUnknownSync(WeavraProjectSetupOutput)(input);
+  const value = decodeOutput(input);
   if (value.kind !== "draft") throw new Error("Expected draft fixture");
   return value;
 };

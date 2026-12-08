@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
+	ExtensionAPI,
 	ExtensionCommandContext,
 	ExtensionContext,
 	RegisteredCommand,
@@ -71,9 +72,9 @@ function host(
 			registerCommand: (name, command) => {
 				commands.set(name, command);
 			},
-			on: (event: string, handler: unknown) => {
+			on: ((event: string, handler: unknown) => {
 				handlers.set(event, handler as Handler);
-			},
+			}) as unknown as ExtensionAPI["on"],
 			...(appendEntry ? { appendEntry } : {}),
 		},
 		{

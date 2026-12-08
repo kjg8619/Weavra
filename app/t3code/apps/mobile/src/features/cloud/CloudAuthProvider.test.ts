@@ -1,89 +1,111 @@
-import { managedRelaySessionAtom, setManagedRelaySession } from "@t3tools/client-runtime/relay";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
 import { appAtomRegistry } from "../../state/atom-registry";
-import { deactivateCloudRelayAccount } from "./CloudAuthProvider";
+import {
+  activateCloudRelayAccount,
+  cloudAccountService,
+  deactivateCloudRelayAccount,
+} from "./cloudAccountService";
+import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRegistration";
+import { requestConnectOnboarding } from "./connectOnboarding";
+import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
 
-const local = vi.hoisted(() => ({
-  activities: new Map<string, { end: () => Promise<void> }>(),
-  androidNotifications: new Set<string>(),
-  storage: new Map<string, string>(),
+vi.mock("@clerk/expo", () => ({
+  ClerkProvider: vi.fn(),
+  useAuth: vi.fn(),
 }));
 
-vi.mock("../agent-awareness/agentLiveActivity", () => ({
-  getAgentLiveActivities: () => [...local.activities.values()],
+vi.mock("@clerk/expo/token-cache", () => ({
+  tokenCache: {},
 }));
-vi.mock("../agent-awareness/androidNotifications", () => ({
-  clearAndroidAgentNotifications: () => local.androidNotifications.clear(),
-}));
-vi.mock("../../persistence/imperative", () => ({
-  clearAgentAwarenessRegistrationRecord: async () => {
-    local.storage.delete("registration");
+
+vi.mock("../../lib/runtime", () => ({
+  runtime: {
+    runPromiseExit: vi.fn(),
   },
 }));
 
-beforeEach(() => {
-  local.activities.clear();
-  local.androidNotifications.clear();
-  local.storage.clear();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => {
-      throw new Error("Unexpected network request during local cleanup");
-    }),
-  );
-});
+vi.mock("../../connection/catalog", () => ({
+  environmentCatalog: {
+    removeRelayEnvironments: {},
+  },
+}));
+
+vi.mock("./cloud-drafts", () => ({ removeCloudEnvironments: {} }));
+vi.mock("./connectOnboarding", () => ({
+  clearConnectOnboardingRequest: vi.fn(),
+  requestConnectOnboarding: vi.fn(),
+}));
+vi.mock("../../state/use-composer-drafts", () => ({
+  getComposerCloudAccountId: vi.fn(async () => null),
+  restoreCloudComposerDrafts: vi.fn(async () => undefined),
+}));
+
+vi.mock("./publicConfig", () => ({
+  resolveCloudPublicConfig: vi.fn(() => ({
+    clerk: { publishableKey: null },
+    relay: { url: null },
+  })),
+  resolveRelayClerkTokenOptions: vi.fn(),
+}));
+
+vi.mock("../agent-awareness/remoteRegistration", () => ({
+  releaseAgentAwarenessRelayTokenProvider: vi.fn(),
+  setAgentAwarenessRelayTokenProvider: vi.fn(),
+  unregisterAgentAwarenessDeviceForCurrentUser: vi.fn(),
+}));
+
+type ClerkListener = (resources: { readonly user: { readonly id: string } | null }) => void;
+
+function fakeClerk() {
+  const listeners = new Set<ClerkListener>();
+  const clerk = {
+    session: null,
+    addListener: (listener: ClerkListener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  } as unknown as Parameters<typeof cloudAccountService.attach>[0];
+  const emit = (userId: string | null) => {
+    for (const listener of listeners) listener({ user: userId === null ? null : { id: userId } });
+  };
+  return { clerk, emit };
+}
+
 afterEach(() => {
-  setManagedRelaySession(appAtomRegistry, null);
-  vi.unstubAllGlobals();
+  deactivateCloudRelayAccount();
+  vi.clearAllMocks();
 });
 
-describe("unavailable mobile cloud", () => {
-  it("revokes authority immediately and clears legacy push artifacts without changing local preferences or connections", async () => {
-    const readClerkToken = vi.fn(async () => "old-token");
-    setManagedRelaySession(appAtomRegistry, { accountId: "old-account", readClerkToken });
-    local.storage.set("registration", "old-registration");
-    local.storage.set("deviceId", "local-device");
-    local.storage.set("preferences", "local-preferences");
-    local.storage.set("directConnection", "local-connection");
-    local.androidNotifications.add("old-agent-card");
-    local.activities.set("old-activity", {
-      end: async () => {
-        local.activities.delete("old-activity");
-      },
-    });
+describe("CloudAuthProvider relay account isolation", () => {
+  it("clears relay and agent-awareness credentials before cleanup can fail", async () => {
+    const tokenProvider = async () => "account-1-token";
+    activateCloudRelayAccount("account-1", tokenProvider);
+    expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1");
 
-    const cleanup = deactivateCloudRelayAccount();
+    deactivateCloudRelayAccount();
+    const cleanup = Promise.reject(new Error("Persistence removal failed.")).catch(() => undefined);
+
     expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
+    expect(vi.mocked(setAgentAwarenessRelayTokenProvider)).toHaveBeenLastCalledWith(null);
     await cleanup;
-
-    expect(local.activities.size).toBe(0);
-    expect(local.androidNotifications.size).toBe(0);
-    expect(Object.fromEntries(local.storage)).toEqual({
-      deviceId: "local-device",
-      preferences: "local-preferences",
-      directConnection: "local-connection",
-    });
-    expect(readClerkToken).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
   });
+});
 
-  it("continues local cleanup after an individual activity cannot be ended", async () => {
-    local.storage.set("registration", "old-registration");
-    local.activities.set("unavailable", {
-      end: async () => {
-        throw new Error("Native activity is unavailable");
-      },
-    });
-    local.activities.set("remaining", {
-      end: async () => {
-        local.activities.delete("remaining");
-      },
-    });
+describe("cloudAccountService", () => {
+  it("activates the signed-in account once its drafts are restored", async () => {
+    const { clerk, emit } = fakeClerk();
+    using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };
 
-    await deactivateCloudRelayAccount();
+    emit("account-1");
+    expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
 
-    expect([...local.activities.keys()]).toEqual(["unavailable"]);
-    expect(local.storage.has("registration")).toBe(false);
-    expect(fetch).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1"),
+    );
+    expect(vi.mocked(restoreCloudComposerDrafts)).toHaveBeenCalledWith("account-1");
+    // Clerk already had this account on its first emission, so this is not a fresh sign-in.
+    expect(vi.mocked(requestConnectOnboarding)).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
-import { HttpClient } from "effect/unstable/http";
+import { HttpClient } from "effect/http";
 import { make } from "./AnalyticsService.ts";
 
 it.effect("keeps product events local even when inherited analytics flags are enabled", () => {
@@ -13,7 +13,8 @@ it.effect("keeps product events local even when inherited analytics flags are en
   return Effect.gen(function* () {
     const analytics = yield* make;
     yield* analytics.record("server.boot.heartbeat", { mode: "web" });
-    yield* analytics.record("client.connected");
+    assert.isFalse(yield* analytics.record("client.connected"));
+    yield* analytics.recordOwners([{ source: "device", ownerId: "fixture" }], "client");
     yield* analytics.flush;
     assert.strictEqual(requests, 0);
   }).pipe(
@@ -23,6 +24,8 @@ it.effect("keeps product events local even when inherited analytics flags are en
         ConfigProvider.fromEnv({
           env: {
             T3CODE_TELEMETRY_ENABLED: "true",
+            T3CODE_TELEMETRY_HOST: "https://ingest.example.invalid",
+            T3CODE_TELEMETRY_KEY: "inherited",
             T3CODE_POSTHOG_KEY: "old-project-key",
             T3CODE_POSTHOG_HOST: "https://analytics.example.invalid",
           },

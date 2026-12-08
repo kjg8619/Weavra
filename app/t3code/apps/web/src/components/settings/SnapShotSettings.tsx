@@ -1,26 +1,35 @@
-import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { m } from "~/i18n/messages";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   isModifierPairShortcut,
   type ClientSettingsPatch,
   type DesktopSnapShotShortcutAvailability,
-  type DesktopSnapShotState,
   type DesktopSnapShotSetupAction,
   type SnapShotShortcut,
 } from "@t3tools/contracts";
-import { ChevronDownIcon, PlayIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { PlayIcon } from "lucide-react";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import * as Cause from "effect/Cause";
+import { useContext, useRef, useState } from "react";
+import { T, useGT, useMessages } from "gt-react";
 
-import { cn } from "~/lib/utils";
-
-import { useClientSettings, useUpdateClientSettings } from "../../hooks/useSettings";
+import { useClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { getDesktopSnapShotBridge } from "../../lib/desktopSnapShot";
 import {
-  readSnapShotSetupResume,
   saveSnapShotSetupResume,
   clearSnapShotSetupResume,
+  readSnapShotSetupResume,
 } from "../../lib/snapShotSetupResume";
 import { sameSnapShotShortcut, snapShotKeybindingConflict } from "../../lib/snapShotShortcut";
 import { playSnapShotSound } from "../../lib/snapShotSound";
+import {
+  desktopSnapShotAtom,
+  refreshDesktopSnapShotState,
+  snapShotSetupError,
+  type SnapShotSetupError,
+} from "../../state/desktopSnapShot";
+import { toastManager } from "../ui/toast";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { commandLabel } from "./KeybindingsSettings.logic";
 import {
@@ -41,12 +50,11 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
-import { selectTriggerVariants } from "../ui/select";
+import { SelectButton } from "../ui/select";
 import { Switch } from "../ui/switch";
-import { toastManager } from "../ui/toast";
 import { SnapShotSetupDialog } from "./SnapShotSetupDialog";
 import { useSnapShotShortcutRecorder } from "./useSnapShotShortcutRecorder";
 import {
@@ -55,56 +63,86 @@ import {
   captureSetupShouldDisableOnClose,
   type CaptureSetupStep,
 } from "./SnapShotSetupDialog.logic";
-import { ko } from "~/i18n/ko";
 
-const soundOptionRowClassName =
-  "grid grid-cols-[1fr_auto] gap-2 rounded-sm has-data-checked:bg-foreground/[0.08]";
-const soundOptionItemClassName = "data-checked:bg-transparent";
-const soundPreviewClassName =
-  "relative min-h-9 w-9 justify-center border border-foreground/70 px-0 text-foreground after:absolute after:inset-0 after:rounded-none sm:min-h-9 [&>svg]:text-foreground [&>svg]:opacity-100";
-const captureSwitchClassName =
-  "relative h-9 w-16 border border-foreground/70 [--thumb-size:--spacing(8)] data-disabled:opacity-100 sm:[--thumb-size:--spacing(8)]";
-
-function captureSettingsError(title: string, error: unknown) {
-  return {
-    title,
-    message: error instanceof Error ? error.message : ko.settings.snapshots.tryAgain,
-  };
-}
+const soundOptionRowClassName = "grid grid-cols-[1fr_auto]";
 
 type ShortcutCheck =
   | { readonly status: "idle"; readonly availability: null }
-  | { readonly status: "checking"; readonly availability: null }
+  | {
+      readonly status: "checking";
+      readonly availability: null;
+      readonly shortcut: SnapShotShortcut;
+      readonly savedShortcut: SnapShotShortcut;
+    }
   | {
       readonly status: "checked";
+      readonly shortcut: SnapShotShortcut;
+      readonly savedShortcut: SnapShotShortcut;
       readonly availability: DesktopSnapShotShortcutAvailability;
     };
 
 export function SnapShotSettings() {
-  const settings = useClientSettings();
-  const updateSettings = useUpdateClientSettings();
+  const messages = useMessages();
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useClientSettings((current) => ({
+    snapShotAnimations: current.snapShotAnimations,
+    snapShotEnabled: current.snapShotEnabled,
+    snapShotFlash: current.snapShotFlash,
+    snapShotIncludeAccessibility: current.snapShotIncludeAccessibility,
+    snapShotPlaySound: current.snapShotPlaySound,
+    snapShotShortcut: current.snapShotShortcut,
+    snapShotSound: current.snapShotSound,
+  }));
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const bridge = getDesktopSnapShotBridge();
-  const [state, setState] = useState<DesktopSnapShotState | null>(null);
+  const registry = useContext(RegistryContext);
+  const { state, refreshError } = useAtomValue(desktopSnapShotAtom);
   const [setupBusy, setSetupBusy] = useState(false);
-  const [setupError, setSetupError] = useState<ReturnType<typeof captureSettingsError> | null>(
-    null,
-  );
-  const [wizard, setWizard] = useState<{
+  const [setupError, setSetupError] = useState<SnapShotSetupError | null>(null);
+  // macOS can quit the app from a permission prompt; until the user opens or closes the wizard
+  // themselves, a saved resume reopens it where it left off.
+  const [resume] = useState(readSnapShotSetupResume);
+  const [chosenWizard, setWizard] = useState<{
     initialStep: CaptureSetupStep;
     wasEnabled: boolean;
-  } | null>(null);
+  } | null>();
+  const wizard =
+    chosenWizard !== undefined
+      ? chosenWizard
+      : state?.macPermissions && resume
+        ? { initialStep: "access" as const, wasEnabled: resume.wasEnabled }
+        : null;
+  // The wizard shows errors inline; outside it there is nowhere to, so they become a toast.
+  const reportSetupError = (title: string, error: unknown) => {
+    const report = snapShotSetupError(title, error);
+    setSetupError(report);
+    if (!wizard)
+      toastManager.add({ type: "error", title: report.title, description: report.message });
+  };
+  const refreshState = () =>
+    refreshDesktopSnapShotState(registry, (error) =>
+      reportSetupError(gt`Couldn't check capture setup`, error),
+    );
   const [candidate, setCandidate] = useState<SnapShotShortcut>(settings.snapShotShortcut);
-  const [shortcutCheck, setShortcutCheck] = useState<ShortcutCheck>({
+  const [latestShortcutCheck, setShortcutCheck] = useState<ShortcutCheck>({
     status: "idle",
     availability: null,
   });
-  const shortcutCheckIdRef = useRef(0);
-  const stateRequestIdRef = useRef(0);
-  const unavailableMessage = snapShotUnavailableMessage(Boolean(bridge));
-  const captureAvailable = Boolean(bridge) && state !== null && state.mode !== "unavailable";
-  const feedbackUnavailable = snapShotFeedbackUnavailableMessage(state);
+  // A check answers for one candidate against one saved shortcut. Once either moves on (an edit,
+  // or hydration saving a new shortcut) a late answer no longer shows, so a check for the
+  // shortcut that just got saved can't claim it is ready to save.
   const savedShortcut = settings.snapShotShortcut;
+  const shortcutCheck: ShortcutCheck =
+    latestShortcutCheck.status === "idle" ||
+    (sameSnapShotShortcut(latestShortcutCheck.shortcut, candidate) &&
+      sameSnapShotShortcut(latestShortcutCheck.savedShortcut, savedShortcut))
+      ? latestShortcutCheck
+      : { status: "idle", availability: null };
+  const shortcutCheckIdRef = useRef(0);
+  const unavailableMessage = snapShotUnavailableMessage(Boolean(bridge), messages);
+  const captureAvailable = Boolean(bridge) && state !== null && state.mode !== "unavailable";
+  const feedbackUnavailable = snapShotFeedbackUnavailableMessage(state, messages);
   const managedShortcut = state?.linuxBackend === "niri" || state?.linuxBackend === "hyprland";
   const shortcutChanged = !managedShortcut && !sameSnapShotShortcut(candidate, savedShortcut);
   const displayShortcut = shortcutChanged ? candidate : (state?.shortcut ?? savedShortcut);
@@ -116,148 +154,93 @@ export function SnapShotSettings() {
   const soundSelection = settings.snapShotPlaySound ? settings.snapShotSound : "off";
   const soundLabel =
     soundSelection === "off"
-      ? ko.common.off
+      ? gt({ context: "snapshot sound turned off" })`Off`
       : soundSelection === "soft-pop"
-        ? ko.settings.snapshots.soundWhooshDefault
-        : ko.settings.snapshots.soundClick;
+        ? gt`Whoosh (Default)`
+        : gt({ context: "name of a camera-shutter sound" })`Click`;
 
-  const refreshState = useCallback(async () => {
-    const requestId = ++stateRequestIdRef.current;
-    try {
-      if (bridge) {
-        const nextState = await bridge.getSnapShotState();
-        if (requestId === stateRequestIdRef.current) setState(nextState);
-        return nextState;
-      }
-    } catch (error) {
-      if (requestId === stateRequestIdRef.current)
-        setSetupError(captureSettingsError(ko.settings.snapshots.checkSetupFailed, error));
-    }
-  }, [bridge]);
-
-  const setup = useCallback(
-    async (action: DesktopSnapShotSetupAction) => {
-      if (!bridge?.setupSnapShot || setupBusy) return;
-      setSetupBusy(true);
-      setSetupError(null);
-      try {
-        if (
-          state?.macPermissions &&
-          wizard &&
-          (action === "allow-screen-recording" || action === "allow-accessibility")
-        ) {
-          // macOS can quit the app from its permission prompt.
-          saveSnapShotSetupResume(wizard.wasEnabled);
-        }
-        await bridge.setupSnapShot(action);
-        await refreshState();
-      } catch (error) {
-        setSetupError(
-          captureSettingsError(
-            action === "retry-shortcut"
-              ? ko.settings.snapshots.openShortcutPermissionsFailed
-              : ko.settings.snapshots.completeSetupFailed,
-            error,
-          ),
-        );
-      } finally {
-        setSetupBusy(false);
-      }
-    },
-    [bridge, refreshState, setupBusy, state, wizard],
-  );
-
-  useEffect(() => {
-    if (!setupError || wizard) return;
-    toastManager.add({
-      type: "error",
-      title: setupError.title,
-      description: setupError.message,
-    });
+  const setup = async (action: DesktopSnapShotSetupAction) => {
+    if (!bridge || setupBusy) return;
+    setSetupBusy(true);
     setSetupError(null);
-  }, [setupError, wizard]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void refreshState().then((current) => {
-      const resume = readSnapShotSetupResume();
-      if (!cancelled && current?.macPermissions && resume) {
-        setWizard({ initialStep: "access", wasEnabled: resume.wasEnabled });
+    const result = await settlePromise(async () => {
+      if (
+        state?.macPermissions &&
+        wizard &&
+        (action === "allow-screen-recording" || action === "allow-accessibility")
+      ) {
+        // macOS can quit the app from its permission prompt.
+        saveSnapShotSetupResume(wizard.wasEnabled);
       }
+      await bridge.setupSnapShot(action);
+      await refreshState();
     });
-    window.addEventListener("focus", refreshState);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("focus", refreshState);
-    };
-  }, [refreshState]);
+    if (result._tag === "Failure") {
+      reportSetupError(
+        action === "retry-shortcut"
+          ? gt`Couldn't open shortcut permissions`
+          : gt`Couldn't complete capture setup`,
+        Cause.squash(result.cause),
+      );
+    }
+    setSetupBusy(false);
+  };
 
-  useEffect(
-    () =>
-      bridge?.onSnapShotEvent((event) => {
-        if (event.type === "shortcut-changed") void refreshState();
-      }),
-    [bridge, refreshState],
-  );
-
-  useEffect(() => {
-    shortcutCheckIdRef.current++;
+  // Hydration can hand back an equal shortcut object; only a different shortcut resets the edit.
+  const [renderedSavedShortcut, setRenderedSavedShortcut] = useState(savedShortcut);
+  if (!sameSnapShotShortcut(renderedSavedShortcut, savedShortcut)) {
+    setRenderedSavedShortcut(savedShortcut);
     setCandidate(savedShortcut);
     setShortcutCheck({ status: "idle", availability: null });
-  }, [savedShortcut]);
+  }
 
-  const save = useCallback(
-    async (patch: ClientSettingsPatch) => {
-      setSetupError(null);
-      try {
-        await updateSettings(patch);
-        return await refreshState();
-      } catch (error) {
-        setSetupError(captureSettingsError(ko.settings.snapshots.saveSettingsFailed, error));
-      }
-    },
-    [refreshState, updateSettings],
-  );
+  const save = async (patch: ClientSettingsPatch) => {
+    setSetupError(null);
+    try {
+      await updateClientSettings(patch);
+      return await refreshState();
+    } catch (error) {
+      reportSetupError(gt`Couldn't save capture settings`, error);
+    }
+  };
 
-  const saveIncludeAccessibility = useCallback(
-    async (includeAccessibility: boolean) => {
-      try {
-        if (includeAccessibility && settings.snapShotEnabled)
-          await bridge?.requestSnapShotPermissions(true);
-        await save({ snapShotIncludeAccessibility: includeAccessibility });
-      } catch (error) {
-        setSetupError(captureSettingsError(ko.settings.snapshots.allowAppTextFailed, error));
-      }
-    },
-    [bridge, save, settings.snapShotEnabled],
-  );
+  const saveIncludeAccessibility = async (includeAccessibility: boolean) => {
+    try {
+      if (includeAccessibility && settings.snapShotEnabled)
+        await bridge?.requestSnapShotPermissions(true);
+      await save({ snapShotIncludeAccessibility: includeAccessibility });
+    } catch (error) {
+      reportSetupError(gt`Couldn't allow app text capture`, error);
+    }
+  };
 
-  const checkShortcut = useCallback(
-    async (shortcut: SnapShotShortcut) => {
-      const checkId = ++shortcutCheckIdRef.current;
-      setCandidate(shortcut);
-      const conflict = snapShotKeybindingConflict(shortcut, keybindings);
-      if (conflict || !bridge) return;
-      setShortcutCheck({ status: "checking", availability: null });
-      try {
-        const availability = await bridge.checkSnapShotShortcut(shortcut);
-        if (checkId === shortcutCheckIdRef.current) {
-          setShortcutCheck({ status: "checked", availability });
-        }
-      } catch (error) {
-        if (checkId !== shortcutCheckIdRef.current) return;
-        setShortcutCheck({
-          status: "checked",
-          availability: {
-            available: false,
-            message:
-              error instanceof Error ? error.message : ko.settings.snapshots.checkShortcutFailed,
-          },
-        });
+  const checkShortcut = async (shortcut: SnapShotShortcut) => {
+    const checkId = ++shortcutCheckIdRef.current;
+    setCandidate(shortcut);
+    const conflict = snapShotKeybindingConflict(shortcut, keybindings);
+    if (conflict || !bridge) return;
+    setShortcutCheck({ status: "checking", availability: null, shortcut, savedShortcut });
+    try {
+      const availability = await bridge.checkSnapShotShortcut(shortcut);
+      if (checkId === shortcutCheckIdRef.current) {
+        setShortcutCheck({ status: "checked", availability, shortcut, savedShortcut });
       }
-    },
-    [bridge, keybindings],
-  );
+    } catch (error) {
+      if (checkId !== shortcutCheckIdRef.current) return;
+      setShortcutCheck({
+        status: "checked",
+        shortcut,
+        savedShortcut,
+        availability: {
+          available: false,
+          message:
+            error instanceof Error
+              ? (thrownErrorMessage(error, m) ?? error.message)
+              : gt`Could not check this shortcut.`,
+        },
+      });
+    }
+  };
 
   const {
     recording,
@@ -274,24 +257,29 @@ export function SnapShotSettings() {
       setShortcutCheck({ status: "idle", availability: null });
     },
     onError: (message) =>
-      setShortcutCheck({ status: "checked", availability: { available: false, message } }),
+      setShortcutCheck({
+        status: "checked",
+        shortcut: candidate,
+        savedShortcut,
+        availability: { available: false, message },
+      }),
   });
 
   const shortcutStatus = recording
-    ? ko.settings.snapshots.pressShortcut
+    ? gt`Press your shortcut. Esc cancels.`
     : candidateConflict
-      ? ko.settings.snapshots.alreadyUsedBy(commandLabel(candidateConflict))
+      ? gt`T3 Code already uses this for "${{ command: commandLabel(candidateConflict, messages) }}".`
       : shortcutCheck.status === "checking"
-        ? ko.settings.snapshots.checkingShortcut
+        ? gt`Checking shortcut…`
         : shortcutCheck.availability
           ? shortcutCheck.availability.available
-            ? ko.settings.snapshots.readyToSave
+            ? gt`Ready to save.`
             : shortcutCheck.availability.message
           : state?.mode === "portal" &&
               !state.shortcutLabel &&
               isModifierPairShortcut(displayShortcut)
-            ? ko.settings.snapshots.tryShortcutExample
-            : snapShotShortcutStatus(state);
+            ? gt`Try a shortcut such as Ctrl+Shift+2.`
+            : snapShotShortcutStatus(state, messages);
 
   const openSetup = async (requested: CaptureSetupStep | "resume" = "resume") => {
     if (!state || setupBusy) return;
@@ -301,39 +289,35 @@ export function SnapShotSettings() {
     setShortcutCheck({ status: "idle", availability: null });
     setSetupError(null);
     setSetupBusy(true);
-    try {
-      let current = await refreshState();
-      if (!current) return;
-      if (current.macPermissions) requested = "access";
-      if (!settings.snapShotEnabled && captureSetupInitialStep(current, requested) !== "access") {
-        // Opening setup is the opt-in. Restore registration before resuming a
-        // later step, just as Continue does on the access step.
-        current = await save({ snapShotEnabled: true });
-        if (!current) {
-          // A settings write can succeed even if the following status check
-          // fails. Keep Finish later available to turn capture back off.
-          setWizard({ initialStep: "access", wasEnabled: false });
-          return;
-        }
+    await prepareSetup(requested).finally(() => setSetupBusy(false));
+  };
+
+  const prepareSetup = async (requested: CaptureSetupStep | "resume") => {
+    let current = await refreshState();
+    if (!current) return;
+    if (current.macPermissions) requested = "access";
+    if (!settings.snapShotEnabled && captureSetupInitialStep(current, requested) !== "access") {
+      current = await save({ snapShotEnabled: true });
+      if (!current) {
+        // Settings may save before status checking fails; keep Finish later available to disable capture.
+        setWizard({ initialStep: "access", wasEnabled: false });
+        return;
       }
-      setWizard({
-        initialStep: captureSetupInitialStep(current, requested),
-        wasEnabled: settings.snapShotEnabled,
-      });
-    } finally {
-      setSetupBusy(false);
     }
+    setWizard({
+      initialStep: captureSetupInitialStep(current, requested),
+      wasEnabled: settings.snapShotEnabled,
+    });
   };
 
   const enableForSetup = async () => {
     if (setupBusy) return false;
     setSetupBusy(true);
     setSetupError(null);
-    try {
+    const verified = await settlePromise(async () => {
       if (state?.macPermissions) {
         saveSnapShotSetupResume(wizard?.wasEnabled ?? settings.snapShotEnabled);
-        if (!bridge?.setupSnapShot) throw new Error(ko.settings.snapshots.restartToFinish);
-        await bridge.setupSnapShot("test-mac-capture");
+        await bridge?.setupSnapShot("test-mac-capture");
       }
       if (state?.mode === "direct")
         await bridge?.requestSnapShotPermissions(settings.snapShotIncludeAccessibility);
@@ -342,18 +326,17 @@ export function SnapShotSettings() {
           ? await refreshState()
           : await save({ snapShotEnabled: true });
       return nextState !== undefined && captureSetupAccessReady(nextState);
-    } catch (error) {
-      setSetupError(captureSettingsError(ko.settings.snapshots.verifyAccessFailed, error));
-      return false;
-    } finally {
-      setSetupBusy(false);
-    }
+    });
+    setSetupBusy(false);
+    if (verified._tag === "Success") return verified.value;
+    reportSetupError(gt`Couldn't verify capture access`, Cause.squash(verified.cause));
+    return false;
   };
 
   const closeSetup = async (completed: boolean) => {
     if (!wizard || setupBusy) return;
     setSetupBusy(true);
-    try {
+    const closed = await settlePromise(async () => {
       if (
         settings.snapShotEnabled &&
         captureSetupShouldDisableOnClose(wizard.wasEnabled, completed)
@@ -364,37 +347,34 @@ export function SnapShotSettings() {
       setSetupError(null);
       clearSnapShotSetupResume();
       setWizard(null);
-    } catch (error) {
-      setSetupError(captureSettingsError(ko.settings.snapshots.closeSetupFailed, error));
-    } finally {
-      setSetupBusy(false);
+    });
+    if (closed._tag === "Failure") {
+      reportSetupError(gt`Couldn't close capture setup`, Cause.squash(closed.cause));
     }
+    setSetupBusy(false);
   };
 
   const saveShortcut = async () => {
     if (!canSaveShortcut || setupBusy) return false;
     setSetupBusy(true);
-    try {
-      const saved = await save({ snapShotShortcut: candidate });
-      return Boolean(saved?.shortcutRegistered || saved?.shortcutPending);
-    } finally {
-      setSetupBusy(false);
-    }
+    const saved = await save({ snapShotShortcut: candidate }).finally(() => setSetupBusy(false));
+    return Boolean(saved?.shortcutRegistered || saved?.shortcutPending);
   };
 
   return (
-    <SettingsPageContainer className="[&_h2]:break-keep [&_h2]:text-pretty [&_h2]:text-foreground [&_h3]:break-keep [&_h3]:text-pretty [&_h3]:opacity-100 [&_p]:break-keep [&_p]:text-pretty [&_p]:text-sm [&_p]:text-foreground [&_p]:opacity-100 [&_[data-slot=settings-row]_.pt-0\.5]:text-sm [&_[data-slot=settings-row]_.pt-0\.5]:text-foreground [&_button:not([role=switch])]:min-h-8 [&_button:not([role=switch])]:border-foreground/70 [&_button:not([role=switch])]:px-3 [&_button:not([role=switch])]:text-sm [&_button:not([role=switch])]:text-foreground [&_button:not([role=switch])]:[--control-icon-color:currentColor] [&_button:disabled]:opacity-100 [&_button]:focus-visible:ring-foreground [&_button]:after:absolute [&_button]:after:inset-0 [&_button]:after:rounded-none [&_kbd]:text-foreground">
-      <SettingsSection id="snap-shot" title={ko.settings.snapshots.activeWindowCapture}>
+    <SettingsPageContainer>
+      <SettingsSection id="snap-shot" title={gt`SnapShots`}>
         <SettingsUnavailableGroup message={unavailableMessage}>
           <SettingsRow
-            {...searchableSetting("snap-shot-enabled")}
-            title={ko.settings.snapshots.attachToDraft}
-            description={snapShotDescription(state)}
+            {...setting("snap-shot-enabled")}
+            description={snapShotDescription(state, messages)}
             status={
               bridge
                 ? setupBusy && !wizard
-                  ? ko.settings.snapshots.updatingSettings
-                  : snapShotStatus(state, settings.snapShotEnabled)
+                  ? gt`Updating capture settings…`
+                  : refreshError
+                    ? `${refreshError.title}. ${refreshError.message}`
+                    : snapShotStatus(state, settings.snapShotEnabled, messages)
                 : undefined
             }
             control={
@@ -407,15 +387,13 @@ export function SnapShotSettings() {
                     disabled={setupBusy}
                     onClick={() => void openSetup()}
                   >
-                    {snapShotSetupButtonLabel(state)}
+                    {snapShotSetupButtonLabel(state, messages)}
                   </Button>
                 ) : null}
                 <Switch
-                  className={captureSwitchClassName}
-                  data-icon-control=""
                   checked={settings.snapShotEnabled || Boolean(wizard)}
                   disabled={!captureAvailable || setupBusy}
-                  aria-label={ko.settings.snapshots.enable}
+                  aria-label={gt`Enable snapshots`}
                   onCheckedChange={(checked) => {
                     if (!checked) void save({ snapShotEnabled: false });
                     else if (state?.windows) void save({ snapShotEnabled: true });
@@ -428,31 +406,30 @@ export function SnapShotSettings() {
           {settings.snapShotEnabled && captureAvailable ? (
             <>
               <SettingsRow
-                {...searchableSetting("snap-shot-accessibility")}
-                description={ko.settings.snapshots.accessibilityDescription}
-                status={snapShotAccessibilityUnavailableMessage(state)}
+                {...setting("snap-shot-accessibility")}
+                description={gt`Include text and controls when the app makes them available.`}
+                status={snapShotAccessibilityUnavailableMessage(state, messages)}
                 control={
                   <Switch
-                    className={captureSwitchClassName}
-                    data-icon-control=""
                     checked={
-                      !snapShotAccessibilityUnavailableMessage(state) &&
+                      !snapShotAccessibilityUnavailableMessage(state, messages) &&
                       settings.snapShotIncludeAccessibility
                     }
                     disabled={
-                      !captureAvailable || Boolean(snapShotAccessibilityUnavailableMessage(state))
+                      !captureAvailable ||
+                      Boolean(snapShotAccessibilityUnavailableMessage(state, messages))
                     }
-                    aria-label={ko.settings.snapshots.includeAppText}
+                    aria-label={gt`Include app text in snapshots`}
                     onCheckedChange={(checked) => void saveIncludeAccessibility(checked)}
                   />
                 }
               />
               <SettingsRow
-                {...searchableSetting("snap-shot-shortcut")}
+                {...setting("snap-shot-shortcut")}
                 description={
                   state?.linuxBackend === "picker"
-                    ? ko.settings.snapshots.pickerShortcutDescription
-                    : ko.settings.snapshots.shortcutDescription
+                    ? gt`Choose a window to capture from any app.`
+                    : gt`Capture the window you're using without switching apps.`
                 }
                 status={managedShortcut ? undefined : shortcutStatus}
                 control={
@@ -463,7 +440,7 @@ export function SnapShotSettings() {
                       disabled={setupBusy}
                       onClick={() => void openSetup("shortcut")}
                     >
-                      {ko.settings.snapshots.changeShortcut}
+                      <T>Change shortcut</T>
                     </Button>
                   ) : (
                     <>
@@ -475,7 +452,7 @@ export function SnapShotSettings() {
                             disabled={!canSaveShortcut || setupBusy}
                             onClick={() => void saveShortcut()}
                           >
-                            {setupBusy ? ko.common.saving : ko.common.save}
+                            {setupBusy ? gt`Saving…` : gt`Save`}
                           </Button>
                           <Button
                             size="xs"
@@ -488,7 +465,7 @@ export function SnapShotSettings() {
                               setShortcutCheck({ status: "idle", availability: null });
                             }}
                           >
-                            {ko.common.cancel}
+                            <T>Cancel</T>
                           </Button>
                         </>
                       ) : state?.mode === "portal" &&
@@ -500,7 +477,7 @@ export function SnapShotSettings() {
                           disabled={setupBusy || state.shortcutPending}
                           onClick={() => void setup("retry-shortcut")}
                         >
-                          {ko.settings.snapshots.shortcutPermissions}
+                          <T>Shortcut permissions</T>
                         </Button>
                       ) : null}
                     </>
@@ -508,50 +485,27 @@ export function SnapShotSettings() {
                 }
               />
               <SettingsRow
-                {...searchableSetting("snap-shot-sound")}
-                description={ko.settings.snapshots.soundDescription}
+                {...setting("snap-shot-sound")}
+                description={gt`Choose the sound played when capture starts.`}
                 control={
                   <Menu>
                     <MenuTrigger
-                      aria-label={ko.settings.snapshots.soundAria(soundLabel)}
-                      className={cn(
-                        selectTriggerVariants({ size: "sm" }),
-                        "relative w-auto min-w-0",
-                      )}
+                      aria-label={gt`Snapshot sound: ${{ sound: soundLabel }}`}
+                      render={<SelectButton size="sm" />}
+                      className="w-auto min-w-0"
                       disabled={!captureAvailable}
                     >
-                      <span className="flex-1 text-left">
-                        {soundSelection === "off" ? (
-                          ko.common.off
-                        ) : soundSelection === "soft-pop" ? (
-                          <>
-                            {ko.settings.snapshots.soundWhoosh}{" "}
-                            <span>{ko.settings.snapshots.soundDefaultSuffix}</span>
-                          </>
-                        ) : (
-                          ko.settings.snapshots.soundClick
-                        )}
-                      </span>
-                      <ChevronDownIcon className="-me-1 size-3 shrink-0 text-foreground" />
+                      {soundSelection === "off" ? (
+                        gt({ context: "snapshot sound turned off" })`Off`
+                      ) : soundSelection === "soft-pop" ? (
+                        <T>
+                          Whoosh <span className="text-muted-foreground">(Default)</span>
+                        </T>
+                      ) : (
+                        gt({ context: "name of a camera-shutter sound" })`Click`
+                      )}
                     </MenuTrigger>
-                    <MenuPopup
-                      align="end"
-                      className="text-sm text-foreground [&_[role=menuitemradio]]:min-h-8 [&_[role=menuitemradio]]:px-3 [&_[role=menuitemradio]]:text-foreground [&_[role^=menuitem]]:focus-visible:outline-2 [&_[role^=menuitem]]:focus-visible:-outline-offset-2 [&_[role^=menuitem]]:focus-visible:outline-foreground"
-                      onKeyDownCapture={(event) => {
-                        if (event.key !== "Tab") return;
-                        const items = Array.from(
-                          event.currentTarget.querySelectorAll<HTMLElement>(
-                            '[role="menuitem"], [role="menuitemradio"]',
-                          ),
-                        );
-                        const current = items.findIndex((item) => item === document.activeElement);
-                        const next =
-                          (current + (event.shiftKey ? -1 : 1) + items.length) % items.length;
-                        event.preventDefault();
-                        event.stopPropagation();
-                        items[next]?.focus();
-                      }}
-                    >
+                    <MenuPopup align="end">
                       <MenuRadioGroup
                         onValueChange={(value) =>
                           void save(snapShotSoundPatch(value as SnapShotSoundSelection))
@@ -559,21 +513,16 @@ export function SnapShotSettings() {
                         value={soundSelection}
                       >
                         <MenuRadioItem closeOnClick value="off">
-                          {ko.common.off}
+                          {gt({ context: "snapshot sound turned off" })`Off`}
                         </MenuRadioItem>
                         <div className={soundOptionRowClassName}>
-                          <MenuRadioItem
-                            className={soundOptionItemClassName}
-                            closeOnClick
-                            value="soft-pop"
-                          >
-                            {ko.settings.snapshots.soundWhoosh}{" "}
-                            <span>{ko.settings.snapshots.soundDefaultSuffix}</span>
+                          <MenuRadioItem closeOnClick value="soft-pop">
+                            <T>
+                              Whoosh <span className="text-muted-foreground">(Default)</span>
+                            </T>
                           </MenuRadioItem>
                           <MenuItem
-                            data-icon-control=""
-                            aria-label={ko.settings.snapshots.playWhoosh}
-                            className={soundPreviewClassName}
+                            aria-label={gt`Play Whoosh`}
                             closeOnClick={false}
                             onClick={() => playSnapShotSound("soft-pop")}
                           >
@@ -581,17 +530,11 @@ export function SnapShotSettings() {
                           </MenuItem>
                         </div>
                         <div className={soundOptionRowClassName}>
-                          <MenuRadioItem
-                            className={soundOptionItemClassName}
-                            closeOnClick
-                            value="camera-shutter"
-                          >
-                            {ko.settings.snapshots.soundClick}
+                          <MenuRadioItem closeOnClick value="camera-shutter">
+                            {gt({ context: "name of a camera-shutter sound" })`Click`}
                           </MenuRadioItem>
                           <MenuItem
-                            data-icon-control=""
-                            aria-label={ko.settings.snapshots.playClick}
-                            className={soundPreviewClassName}
+                            aria-label={gt`Play Click`}
                             closeOnClick={false}
                             onClick={() => playSnapShotSound("camera-shutter")}
                           >
@@ -604,31 +547,27 @@ export function SnapShotSettings() {
                 }
               />
               <SettingsRow
-                {...searchableSetting("snap-shot-flash")}
-                description={ko.settings.snapshots.flashDescription}
+                {...setting("snap-shot-flash")}
+                description={gt`Show a gentle cue on the captured window.`}
                 status={feedbackUnavailable}
                 control={
                   <Switch
-                    className={captureSwitchClassName}
-                    data-icon-control=""
                     checked={!feedbackUnavailable && settings.snapShotFlash}
                     disabled={!captureAvailable || Boolean(feedbackUnavailable)}
-                    aria-label={ko.settings.snapshots.flash}
+                    aria-label={gt`Flash captured window`}
                     onCheckedChange={(checked) => void save({ snapShotFlash: checked })}
                   />
                 }
               />
               <SettingsRow
-                {...searchableSetting("snap-shot-animations")}
-                description={ko.settings.snapshots.animationsDescription}
+                {...setting("snap-shot-animations")}
+                description={gt`Animate captured windows into your draft.`}
                 status={feedbackUnavailable}
                 control={
                   <Switch
-                    className={captureSwitchClassName}
-                    data-icon-control=""
                     checked={!feedbackUnavailable && settings.snapShotAnimations}
                     disabled={!captureAvailable || Boolean(feedbackUnavailable)}
-                    aria-label={ko.settings.snapshots.animate}
+                    aria-label={gt`Animate snapshots`}
                     onCheckedChange={(checked) => void save({ snapShotAnimations: checked })}
                   />
                 }
@@ -644,7 +583,7 @@ export function SnapShotSettings() {
           wasEnabled={wizard.wasEnabled}
           includeAccessibility={settings.snapShotIncludeAccessibility}
           busy={setupBusy}
-          error={setupError?.message ?? null}
+          error={(setupError ?? refreshError)?.message ?? null}
           shortcutInput={shortcutInput}
           shortcutStatus={shortcutStatus}
           shortcutChanged={shortcutChanged}

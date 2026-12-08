@@ -1,6 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Context, fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	fauxAssistantMessage,
+	fauxThinking,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+	type JsonObject,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import type { SpanOptions, TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { PiAgentExecutor, type PiAgentExecutorOptions } from "../../../company-runtime/src/agent-runner.ts";
@@ -206,7 +215,7 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 	});
 
 	it("creates independent Developer/Reviewer sessions, profiles and explicit review material without implicit reasoning", async () => {
-		const contexts: Context[] = [];
+		const contexts: TranscriptContext[] = [];
 		harness.setResponses([
 			(context) => {
 				contexts.push(context);
@@ -238,12 +247,11 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 		expect(JSON.stringify(contexts[1])).toContain("-original");
 		expect(JSON.stringify(contexts[1])).not.toContain("DEVELOPER_PRIVATE_REASONING");
 		expect(JSON.stringify(store.snapshot)).not.toContain("DEVELOPER_PRIVATE_REASONING");
-		expect(contexts[1].tools?.map((tool) => tool.name).sort()).toEqual([
-			"runtime_list_files",
-			"runtime_read",
-			"runtime_search",
-			"submit_review",
-		]);
+		expect(
+			getCurrentTools(contexts[1].messages)
+				.map((tool) => tool.name)
+				.sort(),
+		).toEqual(["runtime_list_files", "runtime_read", "runtime_search", "submit_review"]);
 		expect(
 			workers[1].messages.some(
 				(message) => message.role === "toolResult" && JSON.stringify(message.content).includes("original"),
@@ -324,8 +332,10 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 								.map((part) => part.text)
 								.join("");
 				expect(JSON.parse(content).trustedEvidenceRefs).toEqual(["diff-1", "check-1"]);
-				expect(context.systemPrompt).toContain("copy only exact strings from trustedEvidenceRefs");
-				expect(context.systemPrompt).toContain("same session");
+				expect(getCurrentSystemPrompt(context.messages)).toContain(
+					"copy only exact strings from trustedEvidenceRefs",
+				);
+				expect(getCurrentSystemPrompt(context.messages)).toContain("same session");
 				return fauxAssistantMessage(fauxToolCall("submit_review", expected), { stopReason: "toolUse" });
 			},
 		]);
@@ -377,7 +387,9 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 				expect(error).toMatchObject({ role: "toolResult", toolName: "submit_review", isError: true });
 				expect(JSON.stringify(error)).toContain("Review identity validation failed");
 				expect(JSON.stringify(error)).toContain("diffDigest: digest-1");
-				expect(context.systemPrompt).not.toContain("unresolved contains only task requirements");
+				expect(getCurrentSystemPrompt(context.messages)).not.toContain(
+					"unresolved contains only task requirements",
+				);
 				expect(dispose).not.toHaveBeenCalled();
 				expect(workers).toHaveLength(1);
 				return submitReview();
@@ -476,7 +488,7 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 				expect(JSON.stringify(error)).toContain("Handoff identity validation failed");
 				expect(JSON.stringify(error)).toContain("task: task-1");
 				expect(JSON.stringify(error)).toContain("the task id, not the goal text");
-				expect(context.systemPrompt).toContain(
+				expect(getCurrentSystemPrompt(context.messages)).toContain(
 					"For example, 'Independent Reviewer PASS is required and remains pending.' is not unresolved implementation",
 				);
 				expect(dispose).not.toHaveBeenCalled();
@@ -592,15 +604,17 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 			};
 			harness.setResponses([
 				(context) => {
-					expect(context.systemPrompt).toContain(
+					expect(getCurrentSystemPrompt(context.messages)).toContain(
 						"unresolved contains only task requirements or implementation problems you could not finish",
 					);
-					expect(context.systemPrompt).toContain("Never hide real blockers");
-					expect(context.systemPrompt).toContain("Runtime-owned obligations");
-					expect(context.systemPrompt).toContain(
+					expect(getCurrentSystemPrompt(context.messages)).toContain("Never hide real blockers");
+					expect(getCurrentSystemPrompt(context.messages)).toContain("Runtime-owned obligations");
+					expect(getCurrentSystemPrompt(context.messages)).toContain(
 						"Report every frozen acceptance criterion exactly once by its exact ID in criteria[] with its status",
 					);
-					expect(context.systemPrompt).not.toContain("'Required input validation is not implemented.' is.");
+					expect(getCurrentSystemPrompt(context.messages)).not.toContain(
+						"'Required input validation is not implemented.' is.",
+					);
 					return fauxAssistantMessage(fauxToolCall("submit_handoff", result), { stopReason: "toolUse" });
 				},
 			]);
@@ -658,7 +672,9 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 		{ ...handoff, summary: undefined },
 		{ ...handoff, task: undefined },
 	])("rejects malformed handoff schema %j", async (bad) => {
-		harness.setResponses([fauxAssistantMessage(fauxToolCall("submit_handoff", bad), { stopReason: "toolUse" })]);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("submit_handoff", bad as JsonObject), { stopReason: "toolUse" }),
+		]);
 		await expect(executor.execute(developer())).rejects.toThrow();
 		expect(dispose).toHaveBeenCalledTimes(1);
 	});
@@ -667,7 +683,9 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 		{ ...review, result: "DONE" },
 		{ ...review, diffDigest: undefined },
 	])("rejects malformed review schema %j", async (bad) => {
-		harness.setResponses([fauxAssistantMessage(fauxToolCall("submit_review", bad), { stopReason: "toolUse" })]);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("submit_review", bad as JsonObject), { stopReason: "toolUse" }),
+		]);
 		await expect(executor.execute(reviewer())).rejects.toThrow();
 	});
 	it("rejects natural-language completion and mixed submit/mutation batches", async () => {
@@ -1011,7 +1029,7 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 		let systemPrompt = "";
 		harness.setResponses([
 			(context) => {
-				systemPrompt = context.systemPrompt ?? "";
+				systemPrompt = getCurrentSystemPrompt(context.messages) ?? "";
 				return submitHandoff();
 			},
 		]);
@@ -1028,7 +1046,7 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 		systemPrompt = "";
 		harness.setResponses([
 			(context) => {
-				systemPrompt = context.systemPrompt ?? "";
+				systemPrompt = getCurrentSystemPrompt(context.messages) ?? "";
 				return submitHandoff();
 			},
 		]);
@@ -1094,7 +1112,7 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 		let captured = "";
 		harness.setResponses([
 			(context) => {
-				captured = context.systemPrompt ?? "";
+				captured = getCurrentSystemPrompt(context.messages) ?? "";
 				return submitReview();
 			},
 		]);
@@ -1171,7 +1189,7 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 });
 
 describe("Company Runtime correctable worker tool errors (faux only)", () => {
-	const call = (name: string, args: Record<string, unknown>) =>
+	const call = (name: string, args: JsonObject) =>
 		fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 	const lastToolError = (context: Context): string => {
 		expect(context.messages.at(-1)).toMatchObject({ role: "toolResult", isError: true });
@@ -1184,7 +1202,7 @@ describe("Company Runtime correctable worker tool errors (faux only)", () => {
 		let systemPrompt = "";
 		harness.setResponses([
 			(context) => {
-				systemPrompt = context.systemPrompt ?? "";
+				systemPrompt = getCurrentSystemPrompt(context.messages) ?? "";
 				return call("runtime_read", { path: "src/missing.ts" });
 			},
 			(context) => {
@@ -1232,7 +1250,7 @@ describe("Company Runtime correctable worker tool errors (faux only)", () => {
 		let systemPrompt = "";
 		harness.setResponses([
 			(context) => {
-				systemPrompt = context.systemPrompt ?? "";
+				systemPrompt = getCurrentSystemPrompt(context.messages) ?? "";
 				return call("runtime_read", { path: "src/missing.ts" });
 			},
 			submitHandoff(),

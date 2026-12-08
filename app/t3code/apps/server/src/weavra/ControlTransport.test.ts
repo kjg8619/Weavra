@@ -3,6 +3,8 @@ import { it } from "@effect/vitest";
 import {
   WEAVRA_CONTROL_MAX_REQUEST_BYTES,
   WEAVRA_CONTROL_MAX_RESPONSE_BYTES,
+  WeavraControlInput,
+  WeavraControlTransportError,
   type WeavraControlRequest,
   type WeavraControlResponse,
 } from "@t3tools/contracts";
@@ -10,14 +12,17 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { expect } from "vite-plus/test";
-import { writeFakeCli } from "../testUtils/fakeCli.ts";
+import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 import { openControlTransport } from "./ControlTransport.ts";
+import { projectCommand } from "./ControlRpc.ts";
+import { RuntimeController } from "./RuntimeController.ts";
 
 const helloRequest = {
   protocolVersion: 1,
@@ -51,6 +56,59 @@ const prepareRequest = {
   type: "workflow.prepare",
   goal: "Update the project",
 } as const satisfies WeavraControlRequest;
+
+it.effect("accepts project preparation but rejects client-supplied task authority", () =>
+  Effect.gen(function* () {
+    const decode = Schema.decodeUnknownEffect(WeavraControlInput);
+    const input = yield* decode({ projectId: "project", request: prepareRequest });
+    const bound = yield* decode({
+      projectId: "project",
+      request: {
+        ...prepareRequest,
+        acceptanceStatements: ["The parser accepts valid input."],
+        task: {
+          taskId: "11111111-1111-4111-8111-111111111111",
+          environmentId: "environment",
+          projectId: "project",
+          threadId: "thread",
+          checkout: {
+            canonicalCwd: "/project",
+            repositoryRoot: "/project",
+            headCommit: "a".repeat(40),
+            workspaceDigest: `sha256:${"b".repeat(64)}`,
+          },
+          analysisContext: {
+            version: 1,
+            packetVersion: 1,
+            authority: "ADVISORY_ONLY",
+            reviewedAt: 1,
+            symptom: "Parser rejects input",
+            observations: [],
+            candidateCause: null,
+            uncertainties: [],
+            sourceReferences: [],
+            constraints: [],
+          },
+        },
+      },
+    });
+    const calls: WeavraControlInput[] = [];
+    const controller = {
+      command: (request: WeavraControlInput) =>
+        Effect.sync(() => calls.push(request)).pipe(
+          Effect.andThen(
+            Effect.fail(new WeavraControlTransportError({ code: "TRANSPORT_CLOSED" })),
+          ),
+        ),
+    } satisfies Pick<RuntimeController["Service"], "command">;
+    yield* Effect.gen(function* () {
+      expect((yield* projectCommand(bound).pipe(Effect.flip)).code).toBe("STATE_UNAVAILABLE");
+      expect(calls).toEqual([]);
+      expect((yield* projectCommand(input).pipe(Effect.flip)).code).toBe("TRANSPORT_CLOSED");
+      expect(calls).toEqual([input]);
+    }).pipe(Effect.provide(Layer.mock(RuntimeController)(controller)));
+  }),
+);
 const helloResponse = {
   protocolVersion: 1,
   runId: null,
@@ -222,7 +280,7 @@ const candidatesResponse = {
 const stderrMarker = "FAKE_SECRET_STDERR_NOT_FOR_CLIENT";
 const source = `
 import { createInterface } from 'node:readline';
-import { appendFileSync, existsSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, writeFileSync, writeSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 const argv = process.argv.slice(2);
 writeFileSync('control-argv', JSON.stringify(argv));
@@ -261,10 +319,6 @@ for await (const line of createInterface({input:process.stdin})) {
  if (mode==='wrong-command') response.command='workflow.cancel';
  if (mode==='unknown-field') response.unrecognized=true;
  if (mode==='private-field') response.data.privateCredential='FAKE_SECRET_MUST_NOT_PASS';
- if (mode==='timeout' && request.type==='workflow.confirm') {
-  writeFileSync('mutation-pending', 'pending');
-  while (!existsSync('release-response')) await delay(5);
- }
  const output = JSON.stringify(response)+'\\n';
  if (mode==='split') {
   process.stdout.write(output.slice(0,13));
@@ -277,12 +331,6 @@ const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const requestLines = (...requests: ReadonlyArray<WeavraControlRequest>) =>
   requests.map((request) => `${JSON.stringify(request)}\n`).join("");
-
-const waitForFile = (path: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    while (!(yield* fs.exists(path))) yield* Effect.yieldNow;
-  });
 
 it.effect("uses exact control argv, split JSONL replies and owner-correlated requests", () =>
   Effect.gen(function* () {
@@ -309,7 +357,11 @@ it.effect("uses exact control argv, split JSONL replies and owner-correlated req
     }).pipe(Effect.scoped);
     expect(yield* fs.readFileString(`${cwd}/control-closed`)).toBe("closed");
     const pid = Number(yield* fs.readFileString(`${cwd}/control-pid`));
-    expect(yield* Effect.try(() => process.kill(pid, 0)).pipe(Effect.result)).toMatchObject({
+    expect(
+      yield* Effect.try({ try: () => process.kill(pid, 0), catch: (cause) => ({ cause }) }).pipe(
+        Effect.result,
+      ),
+    ).toMatchObject({
       _tag: "Failure",
       failure: { cause: { code: "ESRCH" } },
     });
@@ -377,7 +429,7 @@ it.live("accepts a real child reply before the stdin write continuation returns"
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-for (const [mode, code] of [
+it.effect.each([
   ["malformed", "INVALID_PAYLOAD"],
   ["invalid-utf8", "INVALID_PAYLOAD"],
   ["oversized", "OVERSIZED_PAYLOAD"],
@@ -388,90 +440,86 @@ for (const [mode, code] of [
   ["version", "PROTOCOL_MISMATCH"],
   ["eof", "TRANSPORT_CLOSED"],
   ["exit", "TRANSPORT_CLOSED"],
-] as const) {
-  it.effect(`fails closed on ${mode} without exposing child stderr`, () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "weavra-control-boundary-" });
-      const executable = writeFakeCli({
-        directory: cwd,
-        name: "controller",
-        source,
-        env: { MODE: mode },
-      });
-      const result = yield* Effect.gen(function* () {
-        const bridge = yield* openControlTransport(executable, cwd, env);
-        return yield* bridge.exchange(confirmRequest);
-      }).pipe(Effect.scoped, Effect.result);
-      expect(result).toMatchObject({
-        _tag: "Failure",
-        failure: { _tag: "WeavraControlTransportError", code },
-      });
-      expect(encodeJson(result)).not.toContain(stderrMarker);
-      expect(encodeJson(result)).not.toContain("FAKE_SECRET_MUST_NOT_PASS");
-      expect(yield* fs.readFileString(`${cwd}/request-lines`)).toBe(requestLines(confirmRequest));
-      if (mode !== "exit") {
-        expect(yield* fs.readFileString(`${cwd}/control-closed`)).toBe("closed");
-      }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+] as const)("fails closed on %j without exposing child stderr", ([mode, code]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "weavra-control-boundary-" });
+    const executable = writeFakeCli({
+      directory: cwd,
+      name: "controller",
+      source,
+      env: { MODE: mode },
+    });
+    const result = yield* Effect.gen(function* () {
+      const bridge = yield* openControlTransport(executable, cwd, env);
+      return yield* bridge.exchange(confirmRequest);
+    }).pipe(Effect.scoped, Effect.result);
+    expect(result).toMatchObject({
+      _tag: "Failure",
+      failure: { _tag: "WeavraControlTransportError", code },
+    });
+    expect(encodeJson(result)).not.toContain(stderrMarker);
+    expect(encodeJson(result)).not.toContain("FAKE_SECRET_MUST_NOT_PASS");
+    expect(yield* fs.readFileString(`${cwd}/request-lines`)).toBe(requestLines(confirmRequest));
+    if (mode !== "exit") {
+      expect(yield* fs.readFileString(`${cwd}/control-closed`)).toBe("closed");
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
-for (const [label, patch] of [
+it.effect.each([
   ["current", {}],
   ["unknown field", { enabled: true }],
   ["unknown schema", { schemaVersion: 2 }],
   ["null", null],
   ["oversized secret", { rawConfig: "PRIVATE_SECRET".repeat(6000) }],
-] as const) {
-  it.effect(`decodes Broker ${label} through the real bounded JSONL transport`, () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "weavra-broker-transport-" });
-      const inventory =
-        patch === null
-          ? null
-          : {
-              schemaVersion: 1,
-              coverage: "RUNTIME_ACTION_TOOLS",
-              ownerId: "owner-1",
-              projectRevision: 8,
-              brokerEpoch: "12345678-1234-1234-1234-123456789abc",
-              generation: 1,
-              status: "CURRENT",
-              reason: "OBSERVED",
-              observedAt: 1,
-              entries: [],
-              total: 0,
-              omitted: 0,
-              ...patch,
-            };
-      const executable = writeFakeCli({
-        directory: cwd,
-        name: "controller",
-        source,
-        env: { MODE: "broker", BROKER: encodeJson(inventory) },
+] as const)("decodes Broker $0 through the real bounded JSONL transport", ([label, patch]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "weavra-broker-transport-" });
+    const inventory =
+      patch === null
+        ? null
+        : {
+            schemaVersion: 1,
+            coverage: "RUNTIME_ACTION_TOOLS",
+            ownerId: "owner-1",
+            projectRevision: 8,
+            brokerEpoch: "12345678-1234-1234-1234-123456789abc",
+            generation: 1,
+            status: "CURRENT",
+            reason: "OBSERVED",
+            observedAt: 1,
+            entries: [],
+            total: 0,
+            omitted: 0,
+            ...patch,
+          };
+    const executable = writeFakeCli({
+      directory: cwd,
+      name: "controller",
+      source,
+      env: { MODE: "broker", BROKER: encodeJson(inventory) },
+    });
+    const result = yield* Effect.gen(function* () {
+      const bridge = yield* openControlTransport(executable, cwd, env);
+      return yield* bridge.exchange(snapshotRequest);
+    }).pipe(Effect.scoped, Effect.result);
+    if (label === "current") {
+      expect(result).toMatchObject({
+        _tag: "Success",
+        success: { data: { state: { capabilityInventory: inventory } } },
       });
-      const result = yield* Effect.gen(function* () {
-        const bridge = yield* openControlTransport(executable, cwd, env);
-        return yield* bridge.exchange(snapshotRequest);
-      }).pipe(Effect.scoped, Effect.result);
-      if (label === "current") {
-        expect(result).toMatchObject({
-          _tag: "Success",
-          success: { data: { state: { capabilityInventory: inventory } } },
-        });
-      } else {
-        expect(result).toMatchObject({
-          _tag: "Failure",
-          failure: { code: label === "oversized secret" ? "OVERSIZED_PAYLOAD" : "INVALID_PAYLOAD" },
-        });
-        expect(encodeJson(result)).not.toContain("PRIVATE_SECRET");
-      }
-      expect(yield* fs.readFileString(`${cwd}/request-lines`)).toBe(requestLines(snapshotRequest));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+    } else {
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { code: label === "oversized secret" ? "OVERSIZED_PAYLOAD" : "INVALID_PAYLOAD" },
+      });
+      expect(encodeJson(result)).not.toContain("PRIVATE_SECRET");
+    }
+    expect(yield* fs.readFileString(`${cwd}/request-lines`)).toBe(requestLines(snapshotRequest));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("rejects an oversized UTF-8 request before writing to the child", () =>
   Effect.gen(function* () {
@@ -509,7 +557,7 @@ it.effect("rejects an oversized UTF-8 request before writing to the child", () =
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-for (const [request, response, seconds, timedOut] of [
+it.effect.each([
   [checkoutRequest, checkoutResponse, 60, false],
   [checkoutRequest, checkoutResponse, 70, true],
   [prepareRequest, prepareResponse, 60, false],
@@ -517,8 +565,9 @@ for (const [request, response, seconds, timedOut] of [
   [confirmRequest, acceptedResponse, 60, false],
   [confirmRequest, acceptedResponse, 70, true],
   [snapshotRequest, snapshotResponse, 10, true],
-] as const) {
-  it.effect(`keeps ${request.type} bounded at ${seconds} seconds without replay`, () =>
+] as const)(
+  "keeps control request %# bounded without replay",
+  ([request, response, seconds, timedOut]) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "weavra-checkout-deadline-" });
@@ -571,8 +620,7 @@ for (const [request, response, seconds, timedOut] of [
       );
       expect(yield* fs.readFileString(`${cwd}/control-closed`)).toBe("closed");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+);
 
 it.effect("retains a timed-out mutation and resumes its receipt without replaying it", () =>
   Effect.gen(function* () {
@@ -582,13 +630,36 @@ it.effect("retains a timed-out mutation and resumes its receipt without replayin
       directory: cwd,
       name: "controller",
       source,
-      env: { MODE: "timeout" },
     });
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const replySeen = yield* Deferred.make<void>();
+    const releaseReply = yield* Deferred.make<void>();
+    let holdReply = false;
+    const gatedSpawner = ChildProcessSpawner.make((command) =>
+      spawner.spawn(command).pipe(
+        Effect.map((child) =>
+          ChildProcessSpawner.makeHandle({
+            ...child,
+            stdout: child.stdout.pipe(
+              Stream.mapEffect((chunk) =>
+                holdReply
+                  ? Deferred.succeed(replySeen, undefined).pipe(
+                      Effect.andThen(Deferred.await(releaseReply)),
+                      Effect.as(chunk),
+                    )
+                  : Effect.succeed(chunk),
+              ),
+            ),
+          }),
+        ),
+      ),
+    );
     yield* Effect.gen(function* () {
       const bridge = yield* openControlTransport(executable, cwd, env);
       expect(yield* bridge.exchange(helloRequest)).toEqual(helloResponse);
+      holdReply = true;
       const first = yield* bridge.exchange(confirmRequest).pipe(Effect.result, Effect.forkScoped);
-      yield* waitForFile(`${cwd}/mutation-pending`);
+      yield* Deferred.await(replySeen);
       expect(yield* fs.readFileString(`${cwd}/mutation-lines`)).toBe(requestLines(confirmRequest));
       yield* TestClock.adjust("70 seconds");
       expect(yield* Fiber.join(first)).toMatchObject({
@@ -610,7 +681,7 @@ it.effect("retains a timed-out mutation and resumes its receipt without replayin
       );
       const resumed = yield* bridge.exchange({ ...confirmRequest }).pipe(Effect.forkScoped);
       yield* TestClock.adjust("0 millis");
-      yield* fs.writeFileString(`${cwd}/release-response`, "release");
+      yield* Deferred.succeed(releaseReply, undefined);
       expect(yield* Fiber.join(resumed)).toEqual(acceptedResponse);
       // The correlated late receipt releases the slot for a fresh canonical read, not another write.
       expect(yield* bridge.exchange(snapshotRequest)).toEqual(snapshotResponse);
@@ -618,7 +689,10 @@ it.effect("retains a timed-out mutation and resumes its receipt without replayin
         requestLines(helloRequest, confirmRequest, snapshotRequest),
       );
       expect(yield* fs.readFileString(`${cwd}/mutation-lines`)).toBe(requestLines(confirmRequest));
-    }).pipe(Effect.scoped);
+    }).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, gatedSpawner),
+      Effect.scoped,
+    );
     expect(yield* fs.readFileString(`${cwd}/control-closed`)).toBe("closed");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -777,7 +851,7 @@ const standardPreview = {
   },
 };
 
-for (const [label, patch, code] of [
+it.effect.each([
   ["current projection", { snapshot: complexSnapshot, complexExecution: transportExecution }, null],
   [
     "unknown projection field",
@@ -833,31 +907,30 @@ for (const [label, patch, code] of [
     { preview: { ...standardPreview, complexPlan: transportExecution.plan } },
     "INVALID_PAYLOAD",
   ],
-] as const) {
-  it.effect(`decodes COMPLEX ${label} strictly before publication (C38)`, () =>
-    Effect.gen(function* () {
-      const result = yield* exchangePatched(snapshotRequest, patch);
-      if (code === null) {
-        expect(result).toMatchObject({
-          _tag: "Success",
-          success: { data: { state: { complexExecution: transportExecution } } },
-        });
-      } else {
-        expect(result).toMatchObject({ _tag: "Failure", failure: { code } });
-        expect(encodeJson(result)).not.toContain("PRIVATE_SECRET");
-      }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+] as const)("decodes COMPLEX $0 strictly before publication (C38)", ([, patch, code]) =>
+  Effect.gen(function* () {
+    const result = yield* exchangePatched(snapshotRequest, patch);
+    if (code === null) {
+      expect(result).toMatchObject({
+        _tag: "Success",
+        success: { data: { state: { complexExecution: transportExecution } } },
+      });
+    } else {
+      expect(result).toMatchObject({ _tag: "Failure", failure: { code } });
+      expect(encodeJson(result)).not.toContain("PRIVATE_SECRET");
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
-for (const [label, version, accepted] of [
+it.effect.each([
   ["contract v1", 1, true],
   ["contract v2 (parallel waves)", 2, true],
   ["a future contract version", 3, false],
   ["null", null, false],
   ["a guessed string version", "2", false],
-] as const) {
-  it.effect(`capability advertisement with ${label} is exact, never inferred`, () =>
+] as const)(
+  "COMPLEX capability advertisement with $0 is exact, never inferred",
+  ([, version, accepted]) =>
     Effect.gen(function* () {
       const result = yield* exchangePatched(helloRequest, { complexContractVersion: version });
       expect(result).toMatchObject(
@@ -869,8 +942,7 @@ for (const [label, version, accepted] of [
           : { _tag: "Failure", failure: { code: "INVALID_PAYLOAD" } },
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+);
 
 // Contract v2 shapes decode strictly too; which version a connection may carry is the
 // RuntimeController's check against the advertised capability.
@@ -894,7 +966,7 @@ const transportExecutionV2 = {
   activeTaskIds: ["CT-002"],
   tasks: [pendingRow("CT-001"), handedOffTransportRow],
 };
-for (const [label, complexExecution, accepted] of [
+it.effect.each([
   ["a v2 wave projection", transportExecutionV2, true],
   [
     "a v2 projection with the v1 activeTaskId",
@@ -928,21 +1000,19 @@ for (const [label, complexExecution, accepted] of [
     false,
   ],
   ["an unknown projection version", { ...transportExecutionV2, schemaVersion: 3 }, false],
-] as const) {
-  it.effect(`decodes ${label} strictly before publication`, () =>
-    Effect.gen(function* () {
-      const result = yield* exchangePatched(snapshotRequest, {
-        snapshot: complexSnapshot,
-        complexExecution,
-      });
-      expect(result).toMatchObject(
-        accepted
-          ? { _tag: "Success", success: { data: { state: { complexExecution } } } }
-          : { _tag: "Failure", failure: { code: "INVALID_PAYLOAD" } },
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+] as const)("decodes $0 strictly before publication", ([, complexExecution, accepted]) =>
+  Effect.gen(function* () {
+    const result = yield* exchangePatched(snapshotRequest, {
+      snapshot: complexSnapshot,
+      complexExecution,
+    });
+    expect(result).toMatchObject(
+      accepted
+        ? { _tag: "Success", success: { data: { state: { complexExecution } } } }
+        : { _tag: "Failure", failure: { code: "INVALID_PAYLOAD" } },
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 // Amendment A1: a v2 Runtime shows a V0.7B Run with its frozen v1 plan, only once terminal.
 const historicalTransport = {
@@ -956,11 +1026,12 @@ const historicalTransport = {
   ],
   cleanup: "UNCONFIRMED",
 };
-for (const [label, status, accepted] of [
+it.effect.each([
   ["a terminal", "INTERRUPTED", true],
   ["a running", "RUNNING", false],
-] as const) {
-  it.effect(`decodes a historical v1 plan inside a v2 projection only for ${label} Run`, () =>
+] as const)(
+  "decodes a historical v1 plan inside a v2 projection only for $0 Run",
+  ([, status, accepted]) =>
     Effect.gen(function* () {
       const result = yield* exchangePatched(snapshotRequest, {
         snapshot: {
@@ -981,31 +1052,28 @@ for (const [label, status, accepted] of [
           : { _tag: "Failure", failure: { code: "INVALID_PAYLOAD" } },
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+);
 
 // V0.8B Planner: the advertisement and the snapshot status decode strictly on the real transport;
 // which connection may carry planner state is the RuntimeController's check.
-for (const [label, version, accepted] of [
+it.effect.each([
   ["Planner contract v1", 1, true],
   ["an unknown Planner version", 2, false],
   ["a null Planner version", null, false],
   ["a guessed string Planner version", "1", false],
-] as const) {
-  it.effect(`capability advertisement with ${label} is exact, never inferred`, () =>
-    Effect.gen(function* () {
-      const result = yield* exchangePatched(helloRequest, { plannerContractVersion: version });
-      expect(result).toMatchObject(
-        accepted
-          ? {
-              _tag: "Success",
-              success: { data: { capabilities: { plannerContractVersion: version } } },
-            }
-          : { _tag: "Failure", failure: { code: "INVALID_PAYLOAD" } },
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+] as const)("capability advertisement with $0 is exact, never inferred", ([, version, accepted]) =>
+  Effect.gen(function* () {
+    const result = yield* exchangePatched(helloRequest, { plannerContractVersion: version });
+    expect(result).toMatchObject(
+      accepted
+        ? {
+            _tag: "Success",
+            success: { data: { capabilities: { plannerContractVersion: version } } },
+          }
+        : { _tag: "Failure", failure: { code: "INVALID_PAYLOAD" } },
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 const transportPlanner = {
   schemaVersion: 1,
   planId: "00000000-0000-4000-8000-000000000001",
@@ -1020,7 +1088,7 @@ const transportPlanner = {
   taskCount: 2,
   failureCode: null,
 };
-for (const [label, planner, accepted] of [
+it.effect.each([
   ["a READY status", transportPlanner, true],
   ["a status that carries its draft", { ...transportPlanner, draft: { tasks: [] } }, false],
   ["a READY status without its task count", { ...transportPlanner, taskCount: null }, false],
@@ -1035,28 +1103,27 @@ for (const [label, planner, accepted] of [
     false,
   ],
   ["null in place of the optional status", null, false],
-] as const) {
-  it.effect(`decodes planner ${label} strictly before publication`, () =>
-    Effect.gen(function* () {
-      const result = yield* exchangePatched(snapshotRequest, { planner });
-      expect(result).toMatchObject(
-        accepted
-          ? { _tag: "Success", success: { data: { state: { planner } } } }
-          : { _tag: "Failure", failure: { code: "INVALID_PAYLOAD" } },
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+] as const)("decodes planner $0 strictly before publication", ([, planner, accepted]) =>
+  Effect.gen(function* () {
+    const result = yield* exchangePatched(snapshotRequest, { planner });
+    expect(result).toMatchObject(
+      accepted
+        ? { _tag: "Success", success: { data: { state: { planner } } } }
+        : { _tag: "Failure", failure: { code: "INVALID_PAYLOAD" } },
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 // V0.8C re-run: the advertisement decodes strictly on the real transport; whether a connection may
 // receive workflow.derive is the RuntimeController's check.
-for (const [label, version, accepted] of [
+it.effect.each([
   ["re-run contract v1", 1, true],
   ["an unknown re-run version", 2, false],
   ["a null re-run version", null, false],
   ["a guessed string re-run version", "1", false],
-] as const) {
-  it.effect(`capability advertisement with ${label} is exact, never inferred`, () =>
+] as const)(
+  "planner capability advertisement with $0 is exact, never inferred",
+  ([, version, accepted]) =>
     Effect.gen(function* () {
       const result = yield* exchangePatched(helloRequest, { rerunContractVersion: version });
       expect(result).toMatchObject(
@@ -1068,5 +1135,4 @@ for (const [label, version, accepted] of [
           : { _tag: "Failure", failure: { code: "INVALID_PAYLOAD" } },
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+);

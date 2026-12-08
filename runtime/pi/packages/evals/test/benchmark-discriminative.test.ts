@@ -8,6 +8,8 @@ import {
 	contentText,
 	fauxAssistantMessage,
 	fauxToolCall,
+	getCurrentTools,
+	type JsonObject,
 } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BENCHMARK_CORPUS, type BenchmarkFixture } from "../src/benchmark-corpus.ts";
@@ -140,10 +142,14 @@ describe("discriminative fixtures through real SDK and Runtime boundaries (faux 
 		const probes = DISCRIMINATIVE.map((id) => VISIBLE_CHECK_ONLY.find((probe) => probe.fixtureId === id)!);
 		// The scripted Weavra Developer applies the probe instead of the reference; the scripted Reviewer passes it.
 		const partial = probes.map((probe) => ({ ...entry(probe.fixtureId).fixture, expectedFiles: probe.files }));
-		const tool = (name: string, args: Record<string, unknown>) =>
+		const tool = (name: string, args: JsonObject) =>
 			fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 		const respond = (context: Context): AssistantMessage => {
-			if (context.tools?.some((item) => item.name === "submit_handoff" || item.name === "submit_review"))
+			if (
+				getCurrentTools(context.messages).some(
+					(item) => item.name === "submit_handoff" || item.name === "submit_review",
+				)
+			)
 				return fitnessFauxResponse("GOOD", context, partial);
 			const first = context.messages.find((message) => message.role === "user");
 			const prompt = first ? contentText(first.content) : "";

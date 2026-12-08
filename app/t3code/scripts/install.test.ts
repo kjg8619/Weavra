@@ -3,10 +3,10 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import * as NodeProcess from "node:process";
 import { expect, it } from "vite-plus/test";
 
-it.skipIf(HostProcessPlatform.defaultValue() === "win32")(
+it.skipIf(NodeProcess.platform === "win32")(
   "refuses an inherited release configuration before changing the home or invoking a downloader",
   () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "weavra-installer-"));
@@ -49,7 +49,7 @@ it.skipIf(HostProcessPlatform.defaultValue() === "win32")(
   },
 );
 
-it.skipIf(HostProcessPlatform.defaultValue() !== "win32")(
+it.skipIf(NodeProcess.platform !== "win32")(
   "refuses the PowerShell installer before creating a runtime home",
   () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "weavra-installer-"));

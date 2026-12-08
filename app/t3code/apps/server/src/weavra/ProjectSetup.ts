@@ -1,11 +1,11 @@
-import * as NodeCrypto from "node:crypto";
 import {
   WeavraProjectSetupError,
   WeavraProjectSetupInput,
   WeavraProjectSetupOutput,
   type WeavraProjectSetupResult,
 } from "@t3tools/contracts";
-import { HostProcessEnvironment } from "@t3tools/shared/hostProcess";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { sha256Hex } from "@t3tools/shared/sha256";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -13,11 +13,13 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { WorkspaceExecutionOwnership } from "../workspace/WorkspaceExecutionOwnership.ts";
-import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { recommendProjectModels } from "./ProjectModelRecommendation.ts";
-import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 
 const decodeInput = Schema.decodeUnknownEffect(WeavraProjectSetupInput);
 const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(WeavraProjectSetupOutput), {
@@ -38,11 +40,9 @@ export const projectSetupTargetDigest = (target: {
   readonly repositoryRoot: string;
   readonly target: { readonly workspaceRoot: string; readonly worktreePath: string | null };
 }) =>
-  `sha256:${NodeCrypto.createHash("sha256")
-    .update(
-      JSON.stringify([target.projectId, target.canonicalCwd, target.repositoryRoot, target.target]),
-    )
-    .digest("hex")}`;
+  `sha256:${sha256Hex(
+    JSON.stringify([target.projectId, target.canonicalCwd, target.repositoryRoot, target.target]),
+  )}`;
 
 /** Fixed launcher commands only. Cwd and executable are server-owned, reviewed YAML travels over stdin. */
 export const setupProject = Effect.fn("weavra.setupProject")(function* (
@@ -53,9 +53,14 @@ export const setupProject = Effect.fn("weavra.setupProject")(function* (
   );
   const ownership = yield* WorkspaceExecutionOwnership;
   const path = yield* Path.Path;
-  const environment = yield* HostProcessEnvironment;
+  const environment = yield* HostProcess.Environment;
   const executable = environment.T3_WEAVRA_EXECUTABLE;
-  if (!executable || !path.isAbsolute(executable) || environment.T3_WEAVRA_CONTROL !== "1")
+  if (
+    !executable ||
+    !path.isAbsolute(executable) ||
+    /[\r\n\0]/.test(executable) ||
+    environment.T3_WEAVRA_CONTROL !== "1"
+  )
     return yield* new WeavraProjectSetupError({ code: "UNAVAILABLE" });
   if (input.scope.environmentId !== ownership.environmentId)
     return yield* new WeavraProjectSetupError({ code: "TARGET_CHANGED" });
@@ -74,21 +79,22 @@ export const setupProject = Effect.fn("weavra.setupProject")(function* (
       input.action === "initialize"
     )
       return yield* new WeavraProjectSetupError({ code: "TARGET_CHANGED" });
-    const query = yield* ProjectionSnapshotQuery;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const projects = yield* ProjectStore.ProjectStoreV2;
     const fs = yield* FileSystem.FileSystem;
-    const thread = yield* query
-      .getThreadShellById(input.scope.threadId)
+    const thread = yield* projections
+      .getThreadShell(input.scope.threadId)
       .pipe(Effect.mapError(() => new WeavraProjectSetupError({ code: "TARGET_CHANGED" })));
-    if (Option.isNone(thread) || thread.value.projectId !== input.scope.projectId)
+    if (thread === null || thread.projectId !== input.scope.projectId)
       return yield* new WeavraProjectSetupError({ code: "TARGET_CHANGED" });
-    const project = yield* query
-      .getProjectShellById(input.scope.projectId)
+    const project = yield* projects
+      .getShell(input.scope.projectId)
       .pipe(Effect.mapError(() => new WeavraProjectSetupError({ code: "TARGET_CHANGED" })));
     if (Option.isNone(project))
       return yield* new WeavraProjectSetupError({ code: "TARGET_CHANGED" });
     const target = {
       workspaceRoot: project.value.workspaceRoot,
-      worktreePath: thread.value.worktreePath,
+      worktreePath: thread.worktreePath,
     };
     const canonicalCwd = yield* fs
       .realPath(target.worktreePath ?? target.workspaceRoot)
@@ -228,9 +234,9 @@ export const setupProject = Effect.fn("weavra.setupProject")(function* (
     return { targetDigest, result } satisfies WeavraProjectSetupResult;
   }).pipe(
     Effect.timeout("75 seconds"),
-    Effect.catchTag("TimeoutError", () =>
-      Effect.fail(new WeavraProjectSetupError({ code: "UNAVAILABLE" })),
-    ),
+    Effect.catchTags({
+      TimeoutError: () => Effect.fail(new WeavraProjectSetupError({ code: "UNAVAILABLE" })),
+    }),
     Effect.scoped,
   );
   return yield* ownership
@@ -239,8 +245,9 @@ export const setupProject = Effect.fn("weavra.setupProject")(function* (
       operation,
     )
     .pipe(
-      Effect.catchTag("WorkspaceOwnershipError", () =>
-        Effect.fail(new WeavraProjectSetupError({ code: "WORKSPACE_BUSY" })),
-      ),
+      Effect.catchTags({
+        WorkspaceOwnershipError: () =>
+          Effect.fail(new WeavraProjectSetupError({ code: "WORKSPACE_BUSY" })),
+      }),
     );
 });

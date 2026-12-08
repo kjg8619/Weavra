@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	discoverAndLoadExtensions,
 	type ExtensionCommandContext,
@@ -44,7 +45,7 @@ function commands() {
 			registerCommand: (name, command) => {
 				registered.set(name, command);
 			},
-			on,
+			on: on as unknown as ExtensionAPI["on"],
 		},
 		{ createModels: models },
 	);
@@ -94,7 +95,7 @@ describe("S4 extension and S0 loader/trust regression", () => {
 		const extension = result.extensions[0];
 		expect([...extension.commands.keys()]).toEqual(["lsp", "team", "state", "workflow", "risk", "graph"]);
 		expect(extension.tools.size).toBe(0);
-		expect(extension.handlers.size).toBe(8);
+		expect(extension.handlers.size).toBe(11);
 		expect(result.runtime.pendingProviderRegistrations).toEqual([]);
 		expect(result.runtime.pendingNativeProviderRegistrations).toEqual([]);
 		expect(await readdir(cwd)).toEqual([]);

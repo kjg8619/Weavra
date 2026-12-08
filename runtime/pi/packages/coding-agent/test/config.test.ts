@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ENV_AGENT_DIR, findNodePackageDir, getAgentDir, getPackageDir } from "../src/config.ts";
+import { detectInstallChange, ENV_AGENT_DIR, findNodePackageDir, getAgentDir, getPackageDir } from "../src/config.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -45,5 +45,18 @@ describe("product paths", () => {
 		writeFileSync(join(directory, "package.json"), "{}");
 		writeFileSync(join(dist, "package.json"), "{}");
 		expect(findNodePackageDir(bundle)).toBe(directory);
+	});
+});
+
+describe("detectInstallChange", () => {
+	// Regression test for #10439: a deleted pnpm install must not fall back to a package.json further up.
+	it("reports a removed install instead of reading a package.json further up", () => {
+		const directory = mkdtempSync(join(tmpdir(), "weavra-install-change-"));
+		directories.push(directory);
+		const installDir = join(directory, "global", "hash");
+		mkdirSync(installDir, { recursive: true });
+		writeFileSync(join(directory, "package.json"), JSON.stringify({ version: "0.0.1" }));
+		rmSync(installDir, { recursive: true, force: true });
+		expect(detectInstallChange(join(installDir, "package.json"))).toEqual({ kind: "removed" });
 	});
 });

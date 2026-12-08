@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Context, fauxAssistantMessage, fauxToolCall, type Model } from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SpanOptions, TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PiAgentExecutor } from "../../../company-runtime/src/agent-runner.ts";
@@ -215,9 +216,9 @@ async function tui(cwd: string, command: string) {
 			registerCommand: (name, registered) => {
 				commands.set(name, registered);
 			},
-			on: (name: string, handler: unknown) => {
+			on: ((name: string, handler: unknown) => {
 				hooks.set(name, handler as () => Promise<unknown>);
-			},
+			}) as unknown as ExtensionAPI["on"],
 		},
 		{ agentDir, createModels },
 	);

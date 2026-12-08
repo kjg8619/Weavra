@@ -1,3 +1,5 @@
+import { T, msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentWeavraControlCommand,
@@ -11,7 +13,7 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/unstable/reactivity";
+import { AsyncResult } from "effect/reactivity";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -70,7 +72,7 @@ export function WeavraFactCandidates({
     ),
   );
   const environment = useEnvironment(environmentId);
-  const invoke = useAtomCommand(command, { reportFailure: false, reportDefect: false });
+  const invoke = useAtomCommand(command, { reportFailure: false });
   const observation = view?.observation;
   const state = observation?.state ?? null;
   const exposed = observation?.capabilities?.factCandidates === 1;
@@ -114,9 +116,11 @@ export function WeavraFactCandidates({
   const pending = useRef(false);
   const mounted = useRef(true);
   const latest = useRef({ fresh, state, observedAt: observation?.observedAt ?? null });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Revalidate pending external consent against the latest Runtime observation.
   useLayoutEffect(() => {
     latest.current = { fresh, state, observedAt: observation?.observedAt ?? null };
   });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Invalidate outstanding requests when the review panel unmounts.
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -124,6 +128,7 @@ export function WeavraFactCandidates({
     };
   }, []);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh the read-only Runtime candidate list when its observed revision changes.
   useEffect(() => {
     if (readKey === null || !state || loaded?.key === readKey || pending.current) return;
     pending.current = true;
@@ -149,8 +154,10 @@ export function WeavraFactCandidates({
             key: readKey,
             candidates: [],
             error: response
-              ? `규칙 후보를 불러오지 못했어요${response.success ? "" : `: ${response.error.code}`}.`
-              : "통신 오류로 규칙 후보를 불러오지 못했어요.",
+              ? m(
+                  msg`규칙 후보를 불러오지 못했어요${response.success ? "" : `: ${{ value1: response.error.code }}`}.`,
+                )
+              : m(msg`통신 오류로 규칙 후보를 불러오지 못했어요.`),
           });
       })
       .finally(() => {
@@ -178,22 +185,31 @@ export function WeavraFactCandidates({
       [...dismissed].filter((id) => !candidates.some((candidate) => candidate.id === id)),
     );
   };
-  const confirm = async (candidate: WeavraFactCandidate) => {
+  const confirm = (candidate: WeavraFactCandidate) => {
     const before = latest.current;
     if (pending.current || !before.fresh || !before.state) return;
     pending.current = true;
     setSubmitting(true);
+    return submitCandidate(candidate, before.state).finally(() => {
+      pending.current = false;
+      if (mounted.current) setSubmitting(false);
+    });
+  };
+  const submitCandidate = async (
+    candidate: WeavraFactCandidate,
+    beforeState: NonNullable<typeof state>,
+  ) => {
     const done = (message: string) => {
       if (mounted.current) setStatus({ candidateId: candidate.id, message });
     };
-    try {
+    {
       let prepare: WeavraControlMutation;
       try {
         prepare = decodeMutation({
           protocolVersion: 1,
-          id: before.state.nextRequestId,
-          ownerId: before.state.ownerId,
-          expectedProjectRevision: before.state.projectRevision,
+          id: beforeState.nextRequestId,
+          ownerId: beforeState.ownerId,
+          expectedProjectRevision: beforeState.projectRevision,
           type: "facts.prepare",
           sourceRef: candidate.sourceRef,
           statement: candidate.statement,
@@ -255,23 +271,24 @@ export function WeavraFactCandidates({
       if (!confirmed.value.success)
         return done(`Runtime이 기록을 거부했어요: ${confirmed.value.error.code}.`);
       done("검토한 사실로 기록했어요. Runtime의 공식 프로젝트 사실에서 확인할 수 있어요.");
-    } finally {
-      pending.current = false;
-      if (mounted.current) setSubmitting(false);
     }
   };
 
   if (!current?.error && visible.length === 0 && hiddenCount === 0) return null;
   return (
     <section
-      aria-label="이번 실행에서 배운 규칙 후보"
+      aria-label={m(msg`이번 실행에서 배운 규칙 후보`)}
       data-weavra="fact-candidates"
-      className="my-4 min-w-0 space-y-3 rounded-[24px] border border-border/80 bg-card/70 p-4 sm:p-5"
+      className="my-4 min-w-0 space-y-3 rounded-2xl border border-border/80 bg-card/70 p-4 sm:p-5"
     >
-      <h3 className="text-sm font-medium">이번 실행에서 배운 규칙 후보</h3>
+      <h3 className="text-sm font-medium">
+        <T>이번 실행에서 배운 규칙 후보</T>
+      </h3>
       <p className="text-xs text-muted-foreground">
-        실패한 실행에서 Runtime이 뽑은 제안이에요. 확인하기 전에는 어디에도 기록되거나 작업에 쓰이지
-        않아요.
+        <T>
+          실패한 실행에서 Runtime이 뽑은 제안이에요. 확인하기 전에는 어디에도 기록되거나 작업에
+          쓰이지 않아요.
+        </T>
       </p>
       {current?.error ? <p className="text-xs text-destructive">{current.error}</p> : null}
       <ul className="space-y-2">
@@ -291,7 +308,7 @@ export function WeavraFactCandidates({
                 disabled={!canWrite}
                 onClick={() => void confirm(candidate)}
               >
-                확인
+                <T>확인</T>
               </Button>
               <Button
                 type="button"
@@ -301,7 +318,7 @@ export function WeavraFactCandidates({
                 disabled={submitting}
                 onClick={() => dismiss(candidate)}
               >
-                무시
+                <T>무시</T>
               </Button>
             </div>
             {status?.candidateId === candidate.id ? (
@@ -320,7 +337,7 @@ export function WeavraFactCandidates({
           data-weavra-action="restore-fact-candidates"
           onClick={restore}
         >
-          {`숨긴 후보 ${hiddenCount}개 다시 보기`}
+          {m(msg`숨긴 후보 ${{ value1: hiddenCount }}개 다시 보기`)}
         </Button>
       ) : null}
     </section>

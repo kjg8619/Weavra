@@ -13,15 +13,13 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { Atom } from "effect/unstable/reactivity";
+import { Atom } from "effect/reactivity";
 
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { subscribeDynamicWithSession } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
-
-export * from "./weavraTaskRpc.ts";
 
 export interface WeavraTaskViewState {
   readonly support: "unknown" | "supported" | "unsupported";
@@ -57,20 +55,21 @@ export const makeEnvironmentWeavraTaskState = Effect.fn("EnvironmentWeavraTaskSt
     let producer: RpcSession | undefined;
     let synchronized = false;
     const state = yield* SubscriptionRef.make(current);
-    const update = (next: WeavraTaskViewState) =>
-      Effect.gen(function* () {
-        if (cache.owner !== owner) return;
-        current = next;
-        if (next.task !== null) cache.task = next.task;
-        yield* SubscriptionRef.set(state, next);
-      });
-    const unavailable = () =>
-      update({
+    const update = Effect.fn("WeavraTaskState.update")(function* (next: WeavraTaskViewState) {
+      if (cache.owner !== owner) return;
+      current = next;
+      if (next.task !== null) cache.task = next.task;
+      yield* SubscriptionRef.set(state, next);
+    });
+    const unavailable = () => {
+      synchronized = false;
+      return update({
         ...current,
         connection: "ERROR",
         stale: true,
         errorCode: "STATE_UNAVAILABLE",
       });
+    };
     yield* SubscriptionRef.changes(supervisor.session).pipe(
       Stream.runForEach((session) => {
         if (Option.isSome(session) && producer === session.value) return Effect.void;
@@ -97,7 +96,7 @@ export const makeEnvironmentWeavraTaskState = Effect.fn("EnvironmentWeavraTaskSt
           }
           producer = session;
           synchronized = false;
-          const supported = config?.environment.capabilities.weavraTasks === true;
+          const supported = config?.environment.capabilities.weavraTaskObservation === true;
           yield* update({
             ...current,
             support: supported ? "supported" : "unsupported",
@@ -137,6 +136,7 @@ export const makeEnvironmentWeavraTaskState = Effect.fn("EnvironmentWeavraTaskSt
             (task.revision < current.task.revision ||
               (task.revision === current.task.revision && !sameTask(task, current.task)))
           ) {
+            synchronized = false;
             yield* update({
               ...current,
               connection: "ERROR",
@@ -146,6 +146,7 @@ export const makeEnvironmentWeavraTaskState = Effect.fn("EnvironmentWeavraTaskSt
             return;
           }
           if (observation.kind === "snapshot") {
+            synchronized = false;
             yield* update({
               support: "supported",
               connection: "RECONNECTING",

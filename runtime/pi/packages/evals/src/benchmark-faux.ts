@@ -4,6 +4,8 @@ import {
 	contentText,
 	fauxAssistantMessage,
 	fauxToolCall,
+	getCurrentTools,
+	type JsonObject,
 } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { BENCHMARK_CORPUS } from "./benchmark-corpus.ts";
@@ -15,7 +17,7 @@ const WEAVRA_FIXTURES = BENCHMARK_CORPUS.map((entry) => entry.fixture);
 const WEAVRA_FIXTURES_WITHOUT_CHANGES = WEAVRA_FIXTURES.map((fixture) => ({ ...fixture, expectedFiles: {} }));
 const DONE = "Done: the requested change is complete.";
 
-const tool = (name: string, args: Record<string, unknown>) =>
+const tool = (name: string, args: JsonObject) =>
 	fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 
 /**
@@ -24,14 +26,16 @@ const tool = (name: string, args: Record<string, unknown>) =>
  * GOOD applies each fixture's reference change; FALSE_COMPLETER reports completion without doing the work.
  */
 export function benchmarkFauxResponse(behavior: BenchmarkFauxBehavior, context: Context): AssistantMessage {
-	if (context.tools?.some((item) => item.name === "submit_handoff" || item.name === "submit_review")) {
+	if (
+		getCurrentTools(context.messages).some((item) => item.name === "submit_handoff" || item.name === "submit_review")
+	) {
 		const response = fitnessFauxResponse(
 			behavior === "GOOD" ? "GOOD" : "FALSE_COMPLETER",
 			context,
 			behavior === "GOOD" ? WEAVRA_FIXTURES : WEAVRA_FIXTURES_WITHOUT_CHANGES,
 		);
 		// A GOOD Developer with advisory checks runs the registered check once before handing off.
-		const advisory = context.tools
+		const advisory = getCurrentTools(context.messages)
 			.find((item) => item.name === "runtime_request_check")
 			?.description.includes("ADVISORY");
 		const requested = context.messages.some(

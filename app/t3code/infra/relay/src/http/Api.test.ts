@@ -1,4 +1,4 @@
-import * as HttpServer from "effect/unstable/http/HttpServer";
+import * as HttpServer from "effect/http/HttpServer";
 import {
   RelayClientAuth,
   RelayClientPrincipal,
@@ -7,58 +7,43 @@ import {
 import * as EnvironmentLinker from "../environments/EnvironmentLinker.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
 import * as Devices from "../agentActivity/Devices.ts";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
+import * as NodeCrypto from "node:crypto";
 import { createClerkClient, verifyToken } from "@clerk/backend";
-import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
-import * as Context from "effect/Context";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as Duration from "effect/Duration";
+import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
-import * as TestClock from "effect/testing/TestClock";
-import * as Tracer from "effect/Tracer";
-import * as Etag from "effect/unstable/http/Etag";
-import * as HttpRouter from "effect/unstable/http/HttpRouter";
-import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
-import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
-import * as HttpApi from "effect/unstable/httpapi/HttpApi";
-import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { EnvironmentId } from "@t3tools/contracts";
-import {
-  RelayEnvironmentAuth,
-  RelayEnvironmentPrincipal,
-  RelayApi,
-} from "@t3tools/contracts/relay";
+import { RelayEnvironmentAuth, RelayApi } from "@t3tools/contracts/relay";
+import { RELAY_MANAGED_TUNNEL_RECOVERY_TYP, signRelayJwt } from "@t3tools/shared/relayJwt";
 
 import {
-  RELAY_HTTP_ROUTER_CONFIG,
-  RELAY_REQUEST_DEADLINE_MS,
-  clientApi,
-  relayCors,
-  relayDocsRedirectRoute,
-  relayEnvironmentAuthLayer,
-  relayNotFoundRoute,
-  relayDpopFailureReason,
-  revokeEnvironmentLinkRecord,
-  serverApi,
-  traceRelayHttpRequestWith,
+  recoverEnvironmentTunnelRecord,
+  registerEnvironmentTunnelRecovery,
   unlinkEnvironmentRecord,
   verifyRelayClientBearerToken,
-  withoutCapturedParentSpan,
+  verifyEnvironmentTunnelRecoveryProof,
 } from "./Api.ts";
+import * as RelayHttpApi from "./Api.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as RelayDb from "../db.ts";
 import * as EnvironmentCredentials from "../environments/EnvironmentCredentials.ts";
+import * as HookInbox from "../hooks/HookInbox.ts";
 import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
+import * as ManagedEndpointAllocations from "../environments/ManagedEndpointAllocations.ts";
 import * as ManagedEndpointProvider from "../environments/ManagedEndpointProvider.ts";
-import * as AgentActivityPublisher from "../agentActivity/AgentActivityPublisher.ts";
-import * as EnvironmentPublishSignatures from "../environments/EnvironmentPublishSignatures.ts";
+import * as ManagedTunnelLimits from "../environments/ManagedTunnelLimits.ts";
+import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 
 vi.mock("@clerk/backend", () => ({
   createClerkClient: vi.fn(),
@@ -110,19 +95,20 @@ describe("device listing compatibility", () => {
       iosMajorVersion: null,
       androidApiLevel: 36,
     };
-    const handlers = clientApi.pipe(
+    const layerHandlers = RelayHttpApi.layerClientApi.pipe(
       HttpRouter.provideRequest(
         Layer.mergeAll(
           Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
           Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
           Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
           Layer.mock(RelayDb.RelayTransactions, {}),
+          Layer.mock(HookInbox.HookInbox, {}),
         ),
       ),
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
-          NodeCrypto.layer,
+          NodeCryptoLayer.layer,
           Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
           Layer.mock(EnvironmentLinker.EnvironmentLinker, {}),
           Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
@@ -133,6 +119,8 @@ describe("device listing compatibility", () => {
               return Effect.succeed([iphone, android]);
             },
           }),
+          Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
+          Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
         ),
       ),
       Layer.provideMerge(
@@ -150,7 +138,7 @@ describe("device listing compatibility", () => {
         Effect.sync(() =>
           HttpRouter.toWebHandler(
             HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
-              Layer.provide(handlers),
+              Layer.provide(layerHandlers),
               Layer.provide(HttpServer.layerServices),
             ),
             { disableLogger: true },
@@ -175,6 +163,104 @@ describe("device listing compatibility", () => {
       }
     }).pipe(Effect.scoped);
   });
+});
+
+describe("Cloudflare rate-limit retry hint", () => {
+  const provisioningFailed = (cause?: unknown) =>
+    new ManagedEndpointProvider.ManagedEndpointProvisioningFailed({
+      userId: "user-1",
+      environmentId: "env-1",
+      stage: "ensure-tunnel",
+      ...(cause === undefined
+        ? {}
+        : {
+            cause: new ManagedEndpointProvider.ManagedEndpointTunnelClientError({
+              operation: "list",
+              cause,
+            }),
+          }),
+    });
+
+  const linkResponse = (failure: ManagedEndpointProvider.ManagedEndpointProvisioningFailed) => {
+    const layerHandlers = RelayHttpApi.layerClientApi.pipe(
+      HttpRouter.provideRequest(
+        Layer.mergeAll(
+          Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
+          Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+          Layer.mock(RelayDb.RelayTransactions, {}),
+          Layer.mock(HookInbox.HookInbox, {}),
+        ),
+      ),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+          NodeCryptoLayer.layer,
+          Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
+          Layer.mock(EnvironmentLinker.EnvironmentLinker, { link: () => Effect.fail(failure) }),
+          Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+          Layer.mock(Devices.Devices, {}),
+          Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
+          Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+        ),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(RelayClientAuth, {
+          clientBearer: (effect) =>
+            Effect.provideService(effect, RelayClientPrincipal, {
+              userId: "user-1",
+              token: "test-token",
+            }),
+        }),
+      ),
+    );
+    return Effect.acquireRelease(
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
+            Layer.provide(layerHandlers),
+            Layer.provide(HttpServer.layerServices),
+          ),
+          { disableLogger: true },
+        ),
+      ),
+      (app) => Effect.promise(() => app.dispose()),
+    ).pipe(
+      Effect.flatMap((app) =>
+        Effect.promise(() =>
+          app.handler(
+            new Request("https://relay.example.test/v1/client/environment-links", {
+              method: "POST",
+              headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+              body: JSON.stringify({
+                proof: "signed-proof",
+                notificationsEnabled: true,
+                liveActivitiesEnabled: true,
+                managedTunnelsEnabled: true,
+              }),
+            }),
+          ),
+        ),
+      ),
+    );
+  };
+
+  it.effect("tells a link refused during a Cloudflare pause when to retry", () =>
+    Effect.gen(function* () {
+      const paused = yield* linkResponse(
+        provisioningFailed(
+          new ManagedEndpointProvider.CloudflareApiPaused({ retryAfterMillis: 24_100 }),
+        ),
+      );
+      expect(paused.status).toBe(503);
+      expect(paused.headers.get("retry-after")).toBe("25");
+
+      const other = yield* linkResponse(provisioningFailed());
+      expect(other.status).toBe(503);
+      expect(other.headers.get("retry-after")).toBeNull();
+    }).pipe(Effect.scoped),
+  );
 });
 
 describe("relay client authentication", () => {
@@ -233,27 +319,6 @@ describe("relay client authentication", () => {
   );
 });
 
-describe("relay DPoP failure mapping", () => {
-  it("maps verifier failures to safe client-facing categories", () => {
-    const mappings = [
-      ["time_window", "time_window"],
-      ["key_mismatch", "key_mismatch"],
-      ["method_mismatch", "request_mismatch"],
-      ["url_mismatch", "request_mismatch"],
-      ["access_token_hash_mismatch", "token_mismatch"],
-      ["replayed", "replay"],
-      ["missing_proof", "invalid_proof"],
-      ["malformed_proof", "invalid_proof"],
-      ["invalid_signature", "invalid_proof"],
-      ["invalid_proof", "invalid_proof"],
-    ] as const;
-
-    for (const [code, expected] of mappings) {
-      expect(relayDpopFailureReason(code)).toBe(expected);
-    }
-  });
-});
-
 describe("relay environment authentication", () => {
   it.effect("preserves credential lookup persistence failures as internal errors", () => {
     const failure = new EnvironmentCredentials.EnvironmentCredentialAuthenticatePersistenceError({
@@ -291,7 +356,7 @@ describe("relay environment authentication", () => {
         route: {} as never,
       }),
       Effect.provide(
-        relayEnvironmentAuthLayer.pipe(
+        RelayHttpApi.layerEnvironmentAuth.pipe(
           Layer.provide(Layer.succeed(EnvironmentCredentials.EnvironmentCredentials, credentials)),
         ),
       ),
@@ -300,15 +365,22 @@ describe("relay environment authentication", () => {
   });
 });
 
-function relayUnlinkTestLayer(input?: {
+function layerRelayUnlinkTest(input?: {
   readonly withTransaction?: RelayDb.RelayTransactions["Service"]["withTransaction"];
   readonly getForUser?: EnvironmentLinks.EnvironmentLinks["Service"]["getForUser"];
   readonly revokeForUser?: EnvironmentLinks.EnvironmentLinks["Service"]["revokeForUser"];
   readonly revokeCredential?: EnvironmentCredentials.EnvironmentCredentials["Service"]["revokeForEnvironmentPublicKey"];
   readonly prepareDeprovision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["prepareDeprovision"];
   readonly deprovision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["deprovision"];
+  readonly provision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["provision"];
+  readonly reconcileOrigin?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["reconcileOrigin"];
+  readonly release?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["release"];
+  readonly clearInbox?: HookInbox.HookInbox["Service"]["clear"];
 }) {
   return Layer.mergeAll(
+    Layer.mock(HookInbox.HookInbox, {
+      clear: input?.clearInbox ?? (() => Effect.void),
+    }),
     Layer.succeed(
       RelayDb.RelayTransactions,
       RelayDb.RelayTransactions.of({
@@ -322,6 +394,10 @@ function relayUnlinkTestLayer(input?: {
         listDeliveryUsersForEnvironment: () => Effect.die("unused listDeliveryUsersForEnvironment"),
         listForUser: () => Effect.die("unused listForUser"),
         getForUser: input?.getForUser ?? (() => Effect.succeed(null)),
+        findActiveManagedForEnvironment: () => Effect.die("unused findActiveManagedForEnvironment"),
+        updateLiveActivityPreference: () =>
+          Effect.die("unexpected Live Activity preference update"),
+        setHoldWebhooksWhileOffline: () => Effect.die("unused setHoldWebhooksWhileOffline"),
         revokeForUser: input?.revokeForUser ?? (() => Effect.succeed(false)),
       }),
     ),
@@ -336,10 +412,11 @@ function relayUnlinkTestLayer(input?: {
     Layer.succeed(
       ManagedEndpointProvider.ManagedEndpointProvider,
       ManagedEndpointProvider.ManagedEndpointProvider.of({
-        provision: () => Effect.die("unused provision"),
+        provision: input?.provision ?? (() => Effect.die("unused provision")),
+        reconcileOrigin: input?.reconcileOrigin ?? (() => Effect.succeed("ready")),
         prepareDeprovision: input?.prepareDeprovision ?? (() => Effect.succeed(null)),
-        deprovision: input?.deprovision ?? (() => Effect.void),
-        release: () => Effect.die("unused release"),
+        deprovision: input?.deprovision ?? (() => Effect.succeed(true)),
+        release: input?.release ?? (() => Effect.die("unused release")),
       }),
     ),
   );
@@ -357,39 +434,388 @@ const linkedEnvironmentRecord = {
   linkedAt: "2026-07-28T00:00:00.000Z",
 } as const;
 
-describe("relay environment unlink", () => {
-  it.effect("revokes the link and its credentials in one database transaction", () => {
-    const calls: Array<string> = [];
+describe("relay managed tunnel recovery", () => {
+  it.effect("binds recovery requests to the host, cloud user, and T3 service origin", () =>
+    Effect.gen(function* () {
+      const keyPair = NodeCrypto.generateKeyPairSync("ed25519", {
+        privateKeyEncoding: { format: "pem", type: "pkcs8" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+      const now = yield* DateTime.now;
+      const issuedAt = Math.floor(now.epochMilliseconds / 1_000);
+      const proof = yield* signRelayJwt({
+        privateKey: keyPair.privateKey,
+        typ: RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
+        payload: {
+          iss: "t3-env:environment-1",
+          aud: "https://relay.example.test",
+          sub: "environment-1",
+          jti: "recovery-proof",
+          iat: issuedAt,
+          exp: issuedAt + 60,
+          action: "recover",
+          environmentId: "environment-1",
+          cloudUserId: "user-1",
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+        },
+      });
+      const request = {
+        action: "recover" as const,
+        proof,
+        userId: "user-1",
+        environmentId: "environment-1",
+        environmentPublicKey: keyPair.publicKey,
+        origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+      };
+
+      yield* verifyEnvironmentTunnelRecoveryProof(request);
+
+      const wrongOwner = yield* Effect.flip(
+        verifyEnvironmentTunnelRecoveryProof({ ...request, userId: "user-2" }),
+      );
+      expect(wrongOwner).toMatchObject({ _tag: "Unauthorized" });
+
+      const wrongOrigin = yield* Effect.flip(
+        verifyEnvironmentTunnelRecoveryProof({
+          ...request,
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 5432 },
+        }),
+      );
+      expect(wrongOrigin).toMatchObject({ _tag: "Unauthorized" });
+
+      const wrongAction = yield* Effect.flip(
+        verifyEnvironmentTunnelRecoveryProof({
+          action: "register",
+          proof,
+          userId: "user-1",
+          environmentId: "environment-1",
+          environmentPublicKey: keyPair.publicKey,
+          tunnelId: "existing-tunnel",
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+        }),
+      );
+      expect(wrongAction).toMatchObject({ _tag: "Unauthorized" });
+    }).pipe(
+      Effect.provideService(RelayConfiguration.RelayConfiguration, relaySettings),
+      Effect.provide(NodeCryptoLayer.layerSignature),
+    ),
+  );
+
+  it.effect("rejects a signed registration proof for a different origin", () =>
+    Effect.gen(function* () {
+      const keyPair = NodeCrypto.generateKeyPairSync("ed25519", {
+        privateKeyEncoding: { format: "pem", type: "pkcs8" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+      const now = yield* DateTime.now;
+      const issuedAt = Math.floor(now.epochMilliseconds / 1_000);
+      const proof = yield* signRelayJwt({
+        privateKey: keyPair.privateKey,
+        typ: RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
+        payload: {
+          iss: "t3-env:environment-1",
+          aud: "https://relay.example.test",
+          sub: "environment-1",
+          jti: "registration-origin-proof",
+          iat: issuedAt,
+          exp: issuedAt + 60,
+          action: "register",
+          environmentId: "environment-1",
+          cloudUserId: "user-1",
+          tunnelId: "existing-tunnel",
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+        },
+      });
+
+      const error = yield* Effect.flip(
+        verifyEnvironmentTunnelRecoveryProof({
+          action: "register",
+          proof,
+          userId: "user-1",
+          environmentId: "environment-1",
+          environmentPublicKey: keyPair.publicKey,
+          tunnelId: "existing-tunnel",
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 5432 },
+        }),
+      );
+
+      expect(error).toMatchObject({ _tag: "Unauthorized" });
+    }).pipe(
+      Effect.provideService(RelayConfiguration.RelayConfiguration, relaySettings),
+      Effect.provide(NodeCryptoLayer.layerSignature),
+    ),
+  );
+
+  it.effect("registers recovery for an existing tunnel without provisioning it", () => {
+    let recoveryEnabledFor: {
+      readonly userId: string;
+      readonly environmentId: string;
+      readonly tunnelId: string;
+      readonly environmentPublicKey: string;
+      readonly origin: { readonly localHttpHost: string; readonly localHttpPort: number };
+    } | null = null;
+
     return Effect.gen(function* () {
       expect(
-        yield* revokeEnvironmentLinkRecord({
+        yield* registerEnvironmentTunnelRecovery({
           userId: "user-1",
           environmentId: "environment-1",
           environmentPublicKey: "public-key",
+          tunnelId: "existing-tunnel",
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
         }),
-      ).toBe(true);
-      expect(calls).toEqual(["transaction", "link", "credential"]);
+      ).toEqual({ status: "ready" });
+      expect(recoveryEnabledFor).toEqual({
+        userId: "user-1",
+        environmentId: "environment-1",
+        tunnelId: "existing-tunnel",
+        environmentPublicKey: "public-key",
+        origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+      });
     }).pipe(
       Effect.provide(
-        relayUnlinkTestLayer({
-          withTransaction: (effect) => {
-            calls.push("transaction");
-            return effect;
-          },
-          revokeForUser: () =>
-            Effect.sync(() => {
-              calls.push("link");
-              return true;
-            }),
-          revokeCredential: () =>
-            Effect.sync(() => {
-              calls.push("credential");
-              return true;
-            }),
-        }),
+        Layer.merge(
+          layerRelayUnlinkTest({
+            getForUser: () => Effect.succeed(linkedEnvironmentRecord),
+            provision: () => Effect.die("registration must not provision a tunnel"),
+          }),
+          Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations)({
+            enableRecovery: (input) =>
+              Effect.sync(() => {
+                recoveryEnabledFor = input;
+                return true;
+              }),
+          }),
+        ),
       ),
     );
   });
+
+  it.effect("requests recovery without enabling a stale tunnel", () => {
+    let recoveryEnabled = false;
+
+    return Effect.gen(function* () {
+      expect(
+        yield* registerEnvironmentTunnelRecovery({
+          userId: "user-1",
+          environmentId: "environment-1",
+          environmentPublicKey: "public-key",
+          tunnelId: "deleted-tunnel",
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+        }),
+      ).toEqual({ status: "recovery_required" });
+      expect(recoveryEnabled).toBe(false);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          layerRelayUnlinkTest({
+            getForUser: () => Effect.succeed(linkedEnvironmentRecord),
+            reconcileOrigin: () => Effect.succeed("recovery_required"),
+          }),
+          Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations)({
+            enableRecovery: () =>
+              Effect.sync(() => {
+                recoveryEnabled = true;
+                return true;
+              }),
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("rejects recovery registration for a different environment key", () => {
+    let recoveryEnabled = false;
+
+    return Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        registerEnvironmentTunnelRecovery({
+          userId: "user-1",
+          environmentId: "environment-1",
+          environmentPublicKey: "different-public-key",
+          tunnelId: "existing-tunnel",
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+        }),
+      );
+
+      expect(error).toMatchObject({ _tag: "Unauthorized" });
+      expect(recoveryEnabled).toBe(false);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          layerRelayUnlinkTest({
+            getForUser: () => Effect.succeed(linkedEnvironmentRecord),
+          }),
+          Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations)({
+            enableRecovery: () =>
+              Effect.sync(() => {
+                recoveryEnabled = true;
+                return true;
+              }),
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("recovers a linked environment and marks its tunnel as recoverable", () => {
+    let recoveryEnabledFor: {
+      readonly userId: string;
+      readonly environmentId: string;
+      readonly tunnelId: string;
+      readonly environmentPublicKey: string;
+    } | null = null;
+    const runtime = {
+      providerKind: "cloudflare_tunnel" as const,
+      connectorToken: "replacement-token",
+      tunnelId: "replacement-tunnel",
+    };
+
+    return Effect.gen(function* () {
+      expect(
+        yield* recoverEnvironmentTunnelRecord({
+          userId: "user-1",
+          environmentId: "environment-1",
+          environmentPublicKey: "public-key",
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+        }),
+      ).toEqual({
+        endpoint: linkedEnvironmentRecord.endpoint,
+        endpointRuntime: runtime,
+      });
+      expect(recoveryEnabledFor).toEqual({
+        userId: "user-1",
+        environmentId: "environment-1",
+        tunnelId: "replacement-tunnel",
+        environmentPublicKey: "public-key",
+        origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          layerRelayUnlinkTest({
+            getForUser: () => Effect.succeed(linkedEnvironmentRecord),
+            provision: () =>
+              Effect.succeed({
+                endpoint: linkedEnvironmentRecord.endpoint,
+                runtime,
+              }),
+          }),
+          Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations)({
+            enableRecovery: (input) =>
+              Effect.sync(() => {
+                recoveryEnabledFor = input;
+                return true;
+              }),
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("rejects a credential from a different environment owner", () => {
+    let provisioned = false;
+
+    return Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        recoverEnvironmentTunnelRecord({
+          userId: "user-1",
+          environmentId: "environment-1",
+          environmentPublicKey: "different-public-key",
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+        }),
+      );
+      expect(error).toMatchObject({ _tag: "Unauthorized" });
+      expect(provisioned).toBe(false);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          layerRelayUnlinkTest({
+            getForUser: () => Effect.succeed(linkedEnvironmentRecord),
+            provision: () =>
+              Effect.sync(() => {
+                provisioned = true;
+                return {
+                  endpoint: linkedEnvironmentRecord.endpoint,
+                  runtime: { providerKind: "cloudflare_tunnel", connectorToken: "token" },
+                };
+              }),
+          }),
+          Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations)({
+            enableRecovery: () => Effect.die("unused"),
+          }),
+        ),
+      ),
+    );
+  });
+});
+
+describe("relay environment unlink", () => {
+  it.effect(
+    "drops the unlinked endpoint's held webhooks, even if clearing or teardown fails",
+    () => {
+      const cleared: Array<string> = [];
+      const endpointKey = "0123456789abcdef";
+      const unlink = (clearFails: boolean, teardownFails = false) =>
+        unlinkEnvironmentRecord({
+          userId: "user-1",
+          environmentId: "environment-1",
+          managedEndpointNamespace: "dev",
+        }).pipe(
+          Effect.provide(
+            layerRelayUnlinkTest({
+              getForUser: () => Effect.succeed(linkedEnvironmentRecord),
+              revokeForUser: () => Effect.succeed(true),
+              prepareDeprovision: () =>
+                Effect.succeed({
+                  userId: "user-1",
+                  environmentId: "environment-1",
+                  hostname: "dev-0123456789abcdef.example.test",
+                  tunnelId: "tunnel-1",
+                  tunnelName: `t3coderelay-managedendpoint-dev-${endpointKey}`,
+                  dnsRecordId: "dns-1",
+                  readyAt: "2026-07-28T00:00:00.000Z",
+                  tunnelReleasedAt: null,
+                  origin: null,
+                  updatedAt: "2026-07-28T00:00:00.000Z",
+                  generation: 1,
+                }),
+              clearInbox: (input) =>
+                clearFails
+                  ? Effect.fail(
+                      new HookInbox.HookInboxError({
+                        operation: "clear",
+                        endpointKey: input.endpointKey,
+                        cause: new Error("unavailable"),
+                      }),
+                    )
+                  : Effect.sync(() => void cleared.push(input.endpointKey)),
+              ...(teardownFails
+                ? {
+                    deprovision: (input) =>
+                      Effect.fail(
+                        new ManagedEndpointProvider.ManagedEndpointDeprovisioningFailed({
+                          userId: input.userId,
+                          environmentId: input.environmentId,
+                          stage: "delete-tunnel",
+                          cause: new Error("unavailable"),
+                        }),
+                      ),
+                  }
+                : {}),
+            }),
+          ),
+        );
+      return Effect.gen(function* () {
+        expect(yield* unlink(false)).toBe(true);
+        expect(cleared).toEqual([endpointKey]);
+        expect(yield* unlink(true)).toBe(true);
+        // A later link under another key shares the inbox, so it is emptied before teardown can fail.
+        yield* unlink(false, true).pipe(Effect.flip);
+        expect(cleared).toEqual([endpointKey, endpointKey]);
+      });
+    },
+  );
 
   it.effect("commits database revocation before deprovisioning the managed endpoint", () => {
     const calls: Array<string> = [];
@@ -401,7 +827,10 @@ describe("relay environment unlink", () => {
       tunnelName: "environment-1-tunnel",
       dnsRecordId: "dns-1",
       readyAt: "2026-07-28T00:00:00.000Z",
+      origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
       updatedAt: "generation-before-unlink",
+      generation: 1,
+      tunnelReleasedAt: null,
     } satisfies ManagedEndpointProvider.ManagedEndpointDeprovisionTarget;
 
     return Effect.gen(function* () {
@@ -421,7 +850,7 @@ describe("relay environment unlink", () => {
       ]);
     }).pipe(
       Effect.provide(
-        relayUnlinkTestLayer({
+        layerRelayUnlinkTest({
           withTransaction: (effect) => {
             calls.push("transaction");
             return effect;
@@ -450,279 +879,10 @@ describe("relay environment unlink", () => {
             Effect.sync(() => {
               expect(request.target).toBe(deprovisionTarget);
               calls.push("deprovision");
-            }),
-        }),
-      ),
-    );
-  });
-
-  it.effect("does not deprovision when database revocation fails", () => {
-    const calls: Array<string> = [];
-    const failure = new EnvironmentCredentials.EnvironmentCredentialRevokePersistenceError({
-      environmentId: "environment-1",
-      cause: "database unavailable",
-    });
-
-    return Effect.gen(function* () {
-      expect(
-        yield* Effect.flip(
-          unlinkEnvironmentRecord({
-            userId: "user-1",
-            environmentId: "environment-1",
-          }),
-        ),
-      ).toBe(failure);
-      expect(calls).toEqual(["prepare", "transaction", "link", "credential"]);
-    }).pipe(
-      Effect.provide(
-        relayUnlinkTestLayer({
-          withTransaction: (effect) => {
-            calls.push("transaction");
-            return effect;
-          },
-          getForUser: () => Effect.succeed(linkedEnvironmentRecord),
-          revokeForUser: () =>
-            Effect.sync(() => {
-              calls.push("link");
               return true;
             }),
-          revokeCredential: () =>
-            Effect.sync(() => {
-              calls.push("credential");
-            }).pipe(Effect.andThen(Effect.fail(failure))),
-          prepareDeprovision: () =>
-            Effect.sync(() => {
-              calls.push("prepare");
-              return null;
-            }),
-          deprovision: () =>
-            Effect.sync(() => {
-              calls.push("deprovision");
-            }),
         }),
       ),
     );
   });
-
-  it.effect("retries deprovisioning after the link is already revoked", () => {
-    const calls: Array<string> = [];
-    return Effect.gen(function* () {
-      expect(
-        yield* unlinkEnvironmentRecord({
-          userId: "user-1",
-          environmentId: "environment-1",
-        }),
-      ).toBe(false);
-      expect(calls).toEqual(["prepare", "deprovision"]);
-    }).pipe(
-      Effect.provide(
-        relayUnlinkTestLayer({
-          prepareDeprovision: () =>
-            Effect.sync(() => {
-              calls.push("prepare");
-              return null;
-            }),
-          deprovision: () =>
-            Effect.sync(() => {
-              calls.push("deprovision");
-            }),
-        }),
-      ),
-    );
-  });
-});
-
-describe("relay request tracing", () => {
-  it.effect(
-    "does not parent endpoint spans to an ambient parent captured while building handlers",
-    () =>
-      Effect.gen(function* () {
-        const spans: Array<Tracer.NativeSpan> = [];
-        const tracer = Tracer.make({
-          span: (options) => {
-            const span = new Tracer.NativeSpan(options);
-            spans.push(span);
-            return span;
-          },
-        });
-        const ambientParent = Tracer.externalSpan({
-          traceId: "00000000000000000000000000000001",
-          spanId: "0000000000000001",
-          sampled: true,
-        });
-        const endpoint = yield* withoutCapturedParentSpan(
-          Effect.context<never>().pipe(
-            Effect.map((capturedContext: Context.Context<never>) =>
-              Effect.succeed(HttpServerResponse.empty({ status: 204 })).pipe(
-                Effect.withSpan("relay.test.endpoint"),
-                Effect.provideContext(capturedContext),
-              ),
-            ),
-          ),
-        ).pipe(Effect.provideService(Tracer.ParentSpan, ambientParent));
-        const request = HttpServerRequest.fromWeb(
-          new Request("https://relay.test/v1/mobile/devices?client=mobile", {
-            method: "POST",
-            headers: {
-              authorization: "Bearer secret",
-              dpop: "signed-proof",
-            },
-          }),
-        );
-
-        yield* traceRelayHttpRequestWith(endpoint, Layer.succeed(Tracer.Tracer, tracer)).pipe(
-          Effect.provideService(HttpServerRequest.HttpServerRequest, request),
-        );
-
-        expect(spans.map((span) => span.name)).toEqual(["http.server POST", "relay.test.endpoint"]);
-        expect(spans[0]?.kind).toBe("server");
-        expect(spans[0]?.attributes.get("url.path")).toBe("/v1/mobile/devices");
-        expect(spans[0]?.attributes.get("http.response.status_code")).toBe(204);
-        expect(spans[0]?.attributes.get("http.request.header.authorization")).toBe("<redacted>");
-        expect(spans[0]?.attributes.get("http.request.header.dpop")).toBe("<redacted>");
-        expect(Option.isNone(spans[0]!.parent)).toBe(true);
-        expect(Option.getOrUndefined(spans[1]!.parent)?.spanId).toBe(spans[0]?.spanId);
-      }),
-  );
-
-  it.effect("fails hung requests with a 504 before the client's 10s abort", () =>
-    Effect.gen(function* () {
-      const spans: Array<Tracer.NativeSpan> = [];
-      const tracer = Tracer.make({
-        span: (options) => {
-          const span = new Tracer.NativeSpan(options);
-          spans.push(span);
-          return span;
-        },
-      });
-      const request = HttpServerRequest.fromWeb(
-        new Request("https://relay.test/v1/mobile/devices", { method: "POST" }),
-      );
-
-      const fiber = yield* traceRelayHttpRequestWith(
-        Effect.never,
-        Layer.succeed(Tracer.Tracer, tracer),
-      ).pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, request), Effect.forkChild);
-      yield* TestClock.adjust(Duration.millis(RELAY_REQUEST_DEADLINE_MS));
-      const response = yield* Fiber.join(fiber);
-
-      expect(response.status).toBe(504);
-      expect(spans[0]?.attributes.get("relay.request.deadline_exceeded")).toBe(true);
-      expect(spans[0]?.attributes.get("http.response.status_code")).toBe(504);
-    }),
-  );
-});
-
-describe("relay routing fallback", () => {
-  it.effect("publishes activity for escaped delegated thread IDs longer than 100 characters", () =>
-    Effect.gen(function* () {
-      const environmentId = "environment-1";
-      const environmentPublicKey = "environment-public-key";
-      const published: Array<
-        Parameters<AgentActivityPublisher.AgentActivityPublisher["Service"]["publish"]>[0]
-      > = [];
-      const verified: Array<
-        Parameters<
-          EnvironmentPublishSignatures.EnvironmentPublishSignatures["Service"]["verify"]
-        >[0]
-      > = [];
-      const publisher = Layer.succeed(AgentActivityPublisher.AgentActivityPublisher, {
-        publish: (input) =>
-          Effect.sync(() => {
-            published.push(input);
-            return { ok: true as const, deliveries: [] };
-          }),
-        replayForLiveActivityRegistration: () => Effect.succeed(null),
-      });
-      const signatures = Layer.succeed(EnvironmentPublishSignatures.EnvironmentPublishSignatures, {
-        verify: (input) =>
-          Effect.sync(() => {
-            verified.push(input);
-          }),
-      });
-      const auth = Layer.succeed(RelayEnvironmentAuth, {
-        environmentBearer: (effect) =>
-          effect.pipe(
-            Effect.provideService(RelayEnvironmentPrincipal, {
-              environmentId,
-              environmentPublicKey,
-            }),
-          ),
-      });
-      const routes = HttpApiBuilder.layer(
-        HttpApi.make("RelayApi").add(RelayApi.groups.server),
-      ).pipe(
-        Layer.provide(serverApi.pipe(Layer.provide([publisher, signatures]))),
-        Layer.provide(auth),
-        Layer.provide([NodeServices.layer, NodeHttpPlatform.layer, Etag.layerWeak]),
-      );
-      const httpEffect = yield* HttpRouter.toHttpEffect(
-        Layer.mergeAll(routes, relayNotFoundRoute, relayCors),
-      ).pipe(Effect.provideService(HttpRouter.RouterConfig, RELAY_HTTP_ROUTER_CONFIG));
-      const threadIds = [
-        "b7c8c522-d244-43dc-875f-7224fce79912",
-        "t".repeat(512),
-        "thread:delegated-task:command%3Amcp%3Ab7c8c522-d244-43dc-875f-7224fce79912%3Adelegate-task%3Agreet-subagent-20260813",
-      ];
-      for (const threadId of threadIds) {
-        const request = HttpServerRequest.fromWeb(
-          new Request(
-            `https://relay.test/v1/environments/${environmentId}/threads/${encodeURIComponent(threadId)}/agent-activity`,
-            {
-              method: "POST",
-              headers: {
-                authorization: "Bearer environment-credential",
-                "content-type": "application/json",
-              },
-              body: '{"state":null,"proof":"signed-proof"}',
-            },
-          ),
-        );
-        const response = yield* httpEffect.pipe(
-          Effect.provideService(HttpServerRequest.HttpServerRequest, request),
-        );
-        expect(response.status).toBe(200);
-      }
-      expect(published).toEqual(
-        threadIds.map((threadId) => ({
-          environmentId,
-          environmentPublicKey,
-          threadId,
-          state: null,
-        })),
-      );
-      expect(verified.map((input) => input.threadId)).toEqual(threadIds);
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect("redirects the relay root to the API docs", () =>
-    Effect.gen(function* () {
-      const request = HttpServerRequest.fromWeb(new Request("https://relay.test/"));
-      const httpEffect = yield* HttpRouter.toHttpEffect(
-        Layer.mergeAll(relayDocsRedirectRoute, relayNotFoundRoute, relayCors),
-      );
-      const response = yield* httpEffect.pipe(
-        Effect.provideService(HttpServerRequest.HttpServerRequest, request),
-      );
-
-      expect(response.status).toBe(302);
-      expect(response.headers.location).toBe("/docs");
-      expect(response.headers["access-control-allow-origin"]).toBe("*");
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect("returns a CORS-compatible 404 response for unmatched paths", () =>
-    Effect.gen(function* () {
-      const request = HttpServerRequest.fromWeb(
-        new Request("https://relay.test/v1/environmentsd", { method: "GET" }),
-      );
-      const httpEffect = yield* HttpRouter.toHttpEffect(Layer.merge(relayNotFoundRoute, relayCors));
-      const response = yield* httpEffect.pipe(
-        Effect.provideService(HttpServerRequest.HttpServerRequest, request),
-      );
-
-      expect(response.status).toBe(404);
-      expect(response.headers["access-control-allow-origin"]).toBe("*");
-    }).pipe(Effect.scoped),
-  );
 });

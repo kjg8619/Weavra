@@ -1,4 +1,5 @@
-import * as NodeCrypto from "node:crypto";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { makeSha256 } from "@t3tools/shared/sha256";
 import * as ByteSize from "effect/ByteSize";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -7,8 +8,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
-import { collectUint8StreamText } from "../stream/collectUint8StreamText.ts";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 
 export class ProjectGitPreparationError extends Schema.TaggedError<ProjectGitPreparationError>()(
   "ProjectGitPreparationError",
@@ -47,10 +49,10 @@ const excludes = [
 ] as const;
 const identity = (info: FileSystem.File.Info) =>
   JSON.stringify({
-    dev: info.dev,
-    ino: Option.getOrNull(info.ino),
+    dev: info.dev.toString(),
+    ino: Option.getOrNull(Option.map(info.ino, String)),
     mode: info.mode,
-    nlink: Option.getOrNull(info.nlink),
+    nlink: Option.getOrNull(Option.map(info.nlink, String)),
     size: ByteSize.toBigInt(info.size).toString(),
     mtime: Option.getOrNull(Option.map(info.mtime, (value) => value.getTime())),
   });
@@ -71,8 +73,9 @@ export const projectGit = Effect.fn("weavra.projectGit")(function* (root: string
     GIT_COMMITTER_NAME: "Weavra",
     GIT_COMMITTER_EMAIL: "weavra@localhost",
   };
+  const host = yield* HostProcess.Environment;
   for (const name of ["PATH", "SystemRoot"] as const)
-    if (process.env[name] !== undefined) env[name] = process.env[name];
+    if (host[name] !== undefined) env[name] = host[name];
   return Effect.fn("weavra.projectGit.run")(function* (
     args: readonly string[],
     input = "",
@@ -172,7 +175,7 @@ export const prepareProjectGit = Effect.fn("weavra.prepareProjectGit")(
       const before = yield* fs.stat(full);
       if (
         before.type !== "File" ||
-        Option.getOrNull(before.nlink) !== 1 ||
+        Option.getOrNull(before.nlink) !== 1n ||
         Option.isNone(before.ino)
       )
         return yield* new ProjectGitPreparationError({ code: "UNSAFE_PATH" });
@@ -181,7 +184,7 @@ export const prepareProjectGit = Effect.fn("weavra.prepareProjectGit")(
       const file = yield* fs.open(full, { flag: "r" });
       if ((yield* fs.realPath(full)) !== full || identity(yield* file.stat) !== identity(before))
         return yield* new ProjectGitPreparationError({ code: "CHANGED" });
-      const hash = NodeCrypto.createHash("sha256");
+      const hash = makeSha256();
       let size = 0;
       for (;;) {
         const chunk = yield* file.readAlloc(64 * 1024);
@@ -195,7 +198,7 @@ export const prepareProjectGit = Effect.fn("weavra.prepareProjectGit")(
         identity(yield* fs.stat(full)) !== identity(before)
       )
         return yield* new ProjectGitPreparationError({ code: "CHANGED" });
-      return { size, digest: identity(before) + ":" + hash.digest("hex") };
+      return { size, digest: identity(before) + ":" + Buffer.from(hash.digest()).toString("hex") };
     }, Effect.scoped);
     const fingerprints = new Map<string, string>();
     let total = 0;

@@ -2,9 +2,13 @@ import * as crypto from "node:crypto";
 import type { AgentSession } from "../../core/agent-session.ts";
 import { exportSessionToJsonl } from "../../core/session-export.ts";
 
-/** Local export with presentation metadata; retain the historical wire marker. */
-export function exportSessionForShare(filePath: string, session: AgentSession): void {
-	exportSessionToJsonl(session.sessionManager, filePath, (parentId, timestamp) => [
+/** Trailing `pi.share` entry (historical wire marker) carrying the system prompt and tool schemas. */
+export function createShareTrailingEntries(
+	session: AgentSession,
+	parentId: string | null,
+	timestamp: string,
+): object[] {
+	return [
 		{
 			type: "custom",
 			customType: "pi.share",
@@ -20,7 +24,14 @@ export function exportSessionForShare(filePath: string, session: AgentSession): 
 				})),
 			},
 		},
-	]);
+	];
+}
+
+/** Local export with presentation metadata. */
+export function exportSessionForShare(filePath: string, session: AgentSession): void {
+	exportSessionToJsonl(session.sessionManager, filePath, (parentId, timestamp) =>
+		createShareTrailingEntries(session, parentId, timestamp),
+	);
 }
 
 /** Hosted sharing is unavailable; export stays an explicit, local operation. */

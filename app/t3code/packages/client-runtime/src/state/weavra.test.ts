@@ -1,28 +1,52 @@
 import { it } from "@effect/vitest";
 import {
+  AuthOrchestrationOperateScope,
+  type AuthSessionState,
+  CommandId,
   EnvironmentId,
   ProjectId,
+  ThreadId,
+  WeavraTaskId,
   WS_METHODS,
   type WeavraObservation,
   type WeavraSnapshotEnvelope,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { expect } from "vite-plus/test";
+import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
+import { expect, vi } from "vite-plus/test";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
+  type NetworkStatus,
   type PreparedConnection,
 } from "../connection/model.ts";
+import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
+import { EnvironmentRegistry } from "../connection/registry.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import { makeEnvironmentWeavraState, type WeavraViewState } from "./weavra.ts";
+import {
+  createEnvironmentWeavraTaskConfirmCommand,
+  createEnvironmentWeavraTaskListCommand,
+  makeEnvironmentWeavraState,
+  type WeavraViewState,
+} from "./weavra.ts";
+
+vi.mock("./session.ts", () => ({
+  createEnvironmentSessionAtoms: () => ({ sessionStateAtom: sessions }),
+}));
+const sessions = Atom.family((_id: EnvironmentId) =>
+  Atom.make<AsyncResult.AsyncResult<AuthSessionState, string>>(AsyncResult.initial()),
+);
 
 const target = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("weavra-env"),
@@ -103,6 +127,8 @@ function session(
     subscribeServerConfig: () => Stream.empty,
     ready: Effect.void,
     probe: Effect.void,
+    inboundFrames: Effect.succeed(0),
+    awaitingReply: Effect.succeed(false),
     closed: Effect.never,
   };
 }
@@ -128,6 +154,100 @@ function waitFor(
     Effect.map(Option.getOrThrow),
   );
 }
+
+it.effect.each([false, true])(
+  "discards a task response after session replacement (confirmation: %s)",
+  (confirmation) =>
+    Effect.gen(function* () {
+      const events = yield* Queue.unbounded<WeavraObservation>();
+      const entered = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      const previous = session(events);
+      const supervisor = yield* setup({
+        ...previous,
+        initialConfig: Effect.succeed({
+          environment: {
+            capabilities: { weavraTaskDiscovery: true, weavraTaskConfirmation: confirmation },
+          },
+        } as never),
+        client: {
+          ...previous.client,
+          [WS_METHODS.weavraTaskList]: () =>
+            Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(finish)),
+              Effect.as([]),
+            ),
+          [WS_METHODS.weavraTaskConfirm]: () =>
+            Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(finish))),
+        } as WsRpcProtocolClient,
+      });
+      const runtime = Atom.runtime(
+        Layer.mock(EnvironmentRegistry)({
+          entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>(
+            new Map(),
+          ),
+          networkStatus: yield* SubscriptionRef.make<NetworkStatus>("online"),
+          run: (_id, effect) => Effect.provideService(effect, EnvironmentSupervisor, supervisor),
+        }),
+      );
+      const command = createEnvironmentWeavraTaskListCommand(runtime);
+      const confirm = createEnvironmentWeavraTaskConfirmCommand(runtime);
+      const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+        Effect.sync(() => value.dispose()),
+      );
+      const sessionState = sessions(target.environmentId);
+      registry.mount(sessionState);
+      registry.set(
+        sessionState,
+        AsyncResult.success({
+          authenticated: true,
+          auth: {
+            policy: "remote-reachable",
+            bootstrapMethods: [],
+            sessionMethods: [],
+            sessionCookieName: "test",
+          },
+          scopes: [AuthOrchestrationOperateScope],
+          permissions: [AuthOrchestrationOperateScope],
+        }),
+      );
+      const scope = {
+        environmentId: target.environmentId,
+        projectId: ProjectId.make("project"),
+        threadId: ThreadId.make("thread"),
+      };
+      const confirmationRequest = confirm.run(registry, {
+        environmentId: scope.environmentId,
+        input: {
+          task: { ...scope, taskId: WeavraTaskId.make("11111111-1111-4111-8111-111111111111") },
+          commandId: CommandId.make("confirm"),
+          expectedRevision: 1,
+        },
+      });
+      if (!confirmation) {
+        expect(yield* confirmationRequest.pipe(Effect.flip)).toMatchObject({
+          _tag: "WeavraTaskRpcError",
+          code: "RUNTIME_UNAVAILABLE",
+        });
+      }
+      const request = confirmation
+        ? confirmationRequest.pipe(Effect.asVoid)
+        : command
+            .run(registry, { environmentId: scope.environmentId, input: scope })
+            .pipe(Effect.asVoid);
+      const pending = yield* request.pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.await(entered);
+      yield* SubscriptionRef.set(supervisor.session, Option.some(session(events, false)));
+      yield* Deferred.succeed(finish, undefined);
+      expect(yield* Fiber.join(pending)).toMatchObject({
+        _tag: "WeavraTaskRpcError",
+        code: "TARGET_CHANGED",
+      });
+    }).pipe(Effect.scoped),
+);
 
 it.effect("does not send feature RPC to an environment without the capability", () =>
   Effect.gen(function* () {

@@ -1,5 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2";
 
+export const makeSha256 = () => sha256.create();
+
 /**
  * Lowercase hex SHA-256 of the UTF-8 bytes of `text`. Pure JavaScript, so clients can hash
  * synchronously where Web Crypto is missing, such as a page served over plain LAN HTTP.

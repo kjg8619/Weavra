@@ -59,6 +59,18 @@ export class ServerCliExecutableImportError extends Schema.TaggedError<ServerCli
   }
 }
 
+export class ServerCliBootstrapTooLargeError extends Schema.TaggedError<ServerCliBootstrapTooLargeError>()(
+  "ServerCliBootstrapTooLargeError",
+  {
+    bootstrapPath: Schema.String,
+    bytes: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return `${this.bootstrapPath} is ${this.bytes} bytes. The CLI was bundled into the executable bootstrap; keep ./binMain.ts external.`;
+  }
+}
+
 export class ServerCliPublicationUnavailableError extends Schema.TaggedError<ServerCliPublicationUnavailableError>()(
   "ServerCliPublicationUnavailableError",
   {},

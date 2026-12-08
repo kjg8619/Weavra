@@ -5,7 +5,7 @@ import {
   type OrchestrationProjectShell,
   type WeavraObservation,
 } from "@t3tools/contracts";
-import { HostProcessEnvironment } from "@t3tools/shared/hostProcess";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -15,8 +15,8 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
-import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
-import { writeFakeCli } from "../testUtils/fakeCli.ts";
+import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
+import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 import { make } from "./RuntimeObserver.ts";
 
 const projectId = ProjectId.make("fixture-project");
@@ -52,13 +52,14 @@ function next(queue: Queue.Queue<WeavraObservation>, status: WeavraObservation["
     Effect.map(Option.getOrThrow),
   );
 }
-for (const [configuration, expected] of [
-  ["absent", "NOT_INSTALLED"],
-  ["missing-file", "NOT_INSTALLED"],
-  ["relative", "CONFIG_INVALID"],
-  ["non-executable", "CONFIG_INVALID"],
-] as const) {
-  it.effect(`reports ${configuration} without spawning or creating Runtime state`, () =>
+it.effect.each([
+  { configuration: "absent", expected: "NOT_INSTALLED" },
+  { configuration: "missing-file", expected: "NOT_INSTALLED" },
+  { configuration: "relative", expected: "CONFIG_INVALID" },
+  { configuration: "non-executable", expected: "CONFIG_INVALID" },
+] as const)(
+  "reports $configuration without spawning or creating Runtime state",
+  ({ configuration, expected }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "weavra-availability-" });
@@ -70,11 +71,11 @@ for (const [configuration, expected] of [
           : { T3_WEAVRA_EXECUTABLE: configuration === "relative" ? "weavra" : binary };
       const observer = yield* make().pipe(
         Effect.provide(
-          Layer.mock(ProjectionSnapshotQuery)({
-            getProjectShellById: () => Effect.succeedSome(project(root)),
+          Layer.mock(ProjectStoreV2)({
+            getShell: () => Effect.succeedSome(project(root)),
           }),
         ),
-        Effect.provideService(HostProcessEnvironment, environment),
+        Effect.provideService(HostProcess.Environment, environment),
       );
       const observation = yield* observer.observe(projectId).pipe(
         Stream.filter((value) => value.status === expected),
@@ -87,8 +88,7 @@ for (const [configuration, expected] of [
       });
       expect(yield* fs.exists(`${root}/.ai`)).toBe(false);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+);
 
 it.effect("shares one child across consumers and reconnects with a fresh snapshot after exit", () =>
   Effect.gen(function* () {
@@ -102,12 +102,12 @@ it.effect("shares one child across consumers and reconnects with a fresh snapsho
     });
     const observer = yield* make().pipe(
       Effect.provide(
-        Layer.mock(ProjectionSnapshotQuery)({
-          getProjectShellById: () => Effect.succeedSome(project(root)),
+        Layer.mock(ProjectStoreV2)({
+          getShell: () => Effect.succeedSome(project(root)),
         }),
       ),
-      Effect.provideService(HostProcessEnvironment, {
-        PATH: process.env.PATH,
+      Effect.provideService(HostProcess.Environment, {
+        PATH: (yield* HostProcess.Environment).PATH,
         T3_WEAVRA_EXECUTABLE: executable,
       }),
     );
@@ -148,12 +148,12 @@ it.effect(
       let selected: OrchestrationProjectShell | undefined = project(firstRoot);
       const observer = yield* make().pipe(
         Effect.provide(
-          Layer.mock(ProjectionSnapshotQuery)({
-            getProjectShellById: () => Effect.sync(() => Option.fromUndefinedOr(selected)),
+          Layer.mock(ProjectStoreV2)({
+            getShell: () => Effect.sync(() => Option.fromUndefinedOr(selected)),
           }),
         ),
-        Effect.provideService(HostProcessEnvironment, {
-          PATH: process.env.PATH,
+        Effect.provideService(HostProcess.Environment, {
+          PATH: (yield* HostProcess.Environment).PATH,
           T3_WEAVRA_EXECUTABLE: executable,
         }),
       );

@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkerTools, WORKER_FILE_TOOLS } from "../src/agent-tools.ts";
 import { createCapabilityBroker } from "../src/capability-broker.ts";
@@ -195,12 +195,12 @@ describe("Broker metadata cannot mint, widen, restore or revoke authority", () =
 				expect(exposed).not.toContain(forbidden);
 			const read = worker.tools.find((tool) => tool.name === "runtime_read")!;
 			expect(
-				await read.execute("read", { path: "src/a.ts" }, signal, undefined, {} as ExtensionContext),
+				await read.execute("read", { path: "src/a.ts" }, signal, undefined, {} as ExtensionToolContext),
 			).toMatchObject({ content: [{ type: "text", text: "original" }] });
 			const check = worker.tools.find((tool) => tool.name === "runtime_request_check")!;
-			expect(await check.execute("check", { id: "check" }, signal, undefined, {} as ExtensionContext)).toMatchObject(
-				{ details: { status: "UNAVAILABLE" } },
-			);
+			expect(
+				await check.execute("check", { id: "check" }, signal, undefined, {} as ExtensionToolContext),
+			).toMatchObject({ details: { status: "UNAVAILABLE" } });
 			expect(worker.result()).toBeUndefined();
 			expect(await readFile(join(cwd, "src/a.ts"), "utf8")).toBe("original");
 		}

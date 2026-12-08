@@ -7,7 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
-import { writeFakeCli } from "../testUtils/fakeCli.ts";
+import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 import { observeBridge } from "./BridgeTransport.ts";
 
 const source = `
@@ -98,14 +98,18 @@ it.live("bounds shutdown when an observer refuses SIGTERM", () =>
     const pid = Number(yield* fs.readFileString(`${cwd}/observer-pid`));
     yield* Fiber.interrupt(fiber).pipe(Effect.timeout("5 seconds"));
     expect(yield* fs.readFileString(`${cwd}/observer-term-request`)).toBe("requested");
-    expect(yield* Effect.try(() => process.kill(pid, 0)).pipe(Effect.result)).toMatchObject({
+    expect(
+      yield* Effect.try({ try: () => process.kill(pid, 0), catch: (cause) => ({ cause }) }).pipe(
+        Effect.result,
+      ),
+    ).toMatchObject({
       _tag: "Failure",
       failure: { cause: { code: "ESRCH" } },
     });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-for (const [mode, code] of [
+it.effect.each([
   ["version", "PROTOCOL_MISMATCH"],
   ["malformed", "INVALID_PAYLOAD"],
   ["oversized", "OVERSIZED_PAYLOAD"],
@@ -118,55 +122,53 @@ for (const [mode, code] of [
   ["exit", "TRANSPORT_CLOSED"],
   ["eof", "TRANSPORT_CLOSED"],
   ["regression", "REVISION_REGRESSION"],
-] as const) {
-  it.effect(`fails closed on ${mode} without publishing a fresh snapshot`, () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "weavra-boundary-" });
-      const executable = writeFakeCli({
-        directory: cwd,
-        name: "observer",
-        source,
-        env: { MODE: mode },
-      });
-      const updates: Partial<WeavraObservation>[] = [];
-      const previous =
-        mode === "regression"
-          ? ({
-              protocolVersion: 1,
-              runId: null,
-              stateRevision: null,
-              projectRevision: 1,
-              eventId: null,
-              timestamp: 0,
-              data: {
-                status: {
-                  source: "durable-canonical-state",
-                  ownerObserved: false,
-                  state: "missing",
-                  writerPresent: false,
-                  run: null,
-                },
-                graph: null,
-                graphAvailable: false,
-                evidence: null,
-                configuration: {
-                  source: "project-config-not-frozen-run-config",
-                  status: "missing",
-                },
+] as const)("fails closed on %j without publishing a fresh snapshot", ([mode, code]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "weavra-boundary-" });
+    const executable = writeFakeCli({
+      directory: cwd,
+      name: "observer",
+      source,
+      env: { MODE: mode },
+    });
+    const updates: Partial<WeavraObservation>[] = [];
+    const previous =
+      mode === "regression"
+        ? ({
+            protocolVersion: 1,
+            runId: null,
+            stateRevision: null,
+            projectRevision: 1,
+            eventId: null,
+            timestamp: 0,
+            data: {
+              status: {
+                source: "durable-canonical-state",
+                ownerObserved: false,
+                state: "missing",
+                writerPresent: false,
+                run: null,
               },
-            } satisfies WeavraSnapshotEnvelope)
-          : null;
-      const result = yield* observeBridge(executable, cwd, env, previous, (update) =>
-        Effect.sync(() => {
-          updates.push(update);
-        }),
-      ).pipe(Effect.scoped, Effect.result);
-      expect(result).toMatchObject({ _tag: "Failure", failure: { code } });
-      expect(updates.some((update) => update.stale === false)).toBe(false);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+              graph: null,
+              graphAvailable: false,
+              evidence: null,
+              configuration: {
+                source: "project-config-not-frozen-run-config",
+                status: "missing",
+              },
+            },
+          } satisfies WeavraSnapshotEnvelope)
+        : null;
+    const result = yield* observeBridge(executable, cwd, env, previous, (update) =>
+      Effect.sync(() => {
+        updates.push(update);
+      }),
+    ).pipe(Effect.scoped, Effect.result);
+    expect(result).toMatchObject({ _tag: "Failure", failure: { code } });
+    expect(updates.some((update) => update.stale === false)).toBe(false);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("times out a pending read and releases only its owned child", () =>
   Effect.gen(function* () {
@@ -194,11 +196,12 @@ it.effect("times out a pending read and releases only its owned child", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-for (const [mode, status] of [
+it.effect.each([
   ["not-setup", "NOT_SETUP"],
   ["invalid-config", "CONFIG_INVALID"],
-] as const) {
-  it.effect(`reports ${status} without attempting a snapshot or setup`, () =>
+] as const)(
+  "reports unavailable readiness for %j without attempting a snapshot or setup",
+  ([mode, status]) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "weavra-readiness-" });
@@ -217,5 +220,4 @@ for (const [mode, status] of [
       expect(updates).toEqual([expect.objectContaining({ status, stale: true })]);
       expect(yield* fs.readFileString(`${cwd}/request-receipt`)).toBe("hello");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+);

@@ -1,7 +1,15 @@
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AssistantMessage, type Context, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	type Context,
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+	type JsonObject,
+} from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runBenchmarkCli } from "../src/benchmark-cli.ts";
 import { BENCHMARK_CORPUS, BENCHMARK_FIXTURE_IDS } from "../src/benchmark-corpus.ts";
@@ -159,20 +167,20 @@ describe("Weavra-vs-Pi benchmark through real SDK and Runtime boundaries (faux p
 		const weavraDenials: string[] = [];
 		const sessions: PiSessionObservation[] = [];
 		const leaks: string[] = [];
-		const tool = (name: string, args: Record<string, unknown>) =>
+		const tool = (name: string, args: JsonObject) =>
 			fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 		const respond = (context: Context): AssistantMessage => {
 			// Nothing a model receives (system prompt, task, tool results) may carry either source. The scripted
 			// assistant's own grep command names the markers, so assistant messages are excluded.
 			const seen = JSON.stringify([
-				context.systemPrompt,
+				getCurrentSystemPrompt(context.messages),
 				context.messages.filter((message) => message.role !== "assistant"),
 			]);
 			if (seen.includes(oracleMarker) || seen.includes(checkMarker)) leaks.push("model context");
 			const results = context.messages.filter((message) => message.role === "toolResult");
 			const text = (message: (typeof results)[number]) =>
 				message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
-			if (context.tools?.some((item) => item.name === "submit_handoff")) {
+			if (getCurrentTools(context.messages).some((item) => item.name === "submit_handoff")) {
 				// While the Weavra worker is live, its workspace holds the protected check but never the hidden oracle.
 				for (const name of readdirSync(realpathSync(tmpdir())))
 					if (name.startsWith("weavra-fitness-B04-"))

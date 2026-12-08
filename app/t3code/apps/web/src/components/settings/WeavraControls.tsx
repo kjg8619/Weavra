@@ -1,3 +1,5 @@
+import { T, msg } from "gt-react";
+import { m } from "~/i18n/messages";
 import { ko } from "~/i18n/ko";
 import { weavraLabel } from "../weavraLabels";
 import { useAtomValue } from "@effect/atom-react";
@@ -38,10 +40,10 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/unstable/reactivity";
+import { AsyncResult } from "effect/reactivity";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { connectionAtomRuntime } from "../../connection/runtime";
-import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { namedClipboardTarget, writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useEnvironment } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -66,7 +68,7 @@ type CommandState = {
 };
 const idle: CommandState = {
   status: "idle",
-  message: "명령은 Runtime에 작업을 요청해요. 결과는 Runtime의 공식 스냅샷으로만 확인해요.",
+  message: m(msg`명령은 Runtime에 작업을 요청해요. 결과는 Runtime의 공식 스냅샷으로만 확인해요.`),
 };
 /** Editable only before confirmation; Runtime compiles it and assigns every ID. */
 type ComplexDraftRow = {
@@ -171,22 +173,30 @@ function rejectionHint(
         ? " 계획 준비 전에 프로젝트 상태가 바뀌었어요. 종료된 소유자의 실행이 중단됨으로 기록된 경우도 해당해요. 준비나 재시도는 하지 않았으니 새 상태를 확인한 뒤 다시 준비해 주세요."
         : request.complexDraft
           ? code === "INVALID_REQUEST"
-            ? " 작업 계획은 Runtime이 목표를 복합 작업으로 분류한 경우에만 받아들여요. 빠른 작업이나 표준 작업 목표라면 작업 계획을 비워 주세요."
+            ? m(
+                msg` 작업 계획은 Runtime이 목표를 복합 작업으로 분류한 경우에만 받아들여요. 빠른 작업이나 표준 작업 목표라면 작업 계획을 비워 주세요.`,
+              )
             : code === "INVALID_CRITERIA"
-              ? " Runtime이 작업 계획의 의존성·기준 범위·파일 담당 범위·검사 중 하나를 거부했어요."
+              ? m(
+                  msg` Runtime이 작업 계획의 의존성·기준 범위·파일 담당 범위·검사 중 하나를 거부했어요.`,
+                )
               : ""
           : code === "UNSUPPORTED_WORKFLOW" && complexSupported
             ? " 목표가 복합 작업으로 분류됐다면 작업 2~8개의 구조화된 계획을 추가하고 다시 준비해 주세요."
             : "";
     case "workflow.confirm":
       return code === "PLANNER_BUSY"
-        ? " Runtime이 아직 계획을 만들고 있어요. 먼저 계획을 취소해 주세요. 새 작업은 시작하지 않았어요."
+        ? m(
+            msg` Runtime이 아직 계획을 만들고 있어요. 먼저 계획을 취소해 주세요. 새 작업은 시작하지 않았어요.`,
+          )
         : "";
     case "planner.start":
       return code === "UNSUPPORTED_WORKFLOW"
-        ? " 계획 담당은 Runtime이 복합 작업으로 분류한 목표만 초안으로 만들며 R3는 처리하지 않아요."
+        ? m(
+            msg` 계획 담당은 Runtime이 복합 작업으로 분류한 목표만 초안으로 만들며 R3는 처리하지 않아요.`,
+          )
         : code === "PLANNER_BUSY"
-          ? " Runtime에서 계획 또는 실행이 이미 진행 중이에요."
+          ? m(msg` Runtime에서 계획 또는 실행이 이미 진행 중이에요.`)
           : "";
     case "planner.cancel":
       return code === "PLANNER_NOT_FOUND" ? " 해당 계획 요청은 더 이상 실행 중이 아니에요." : "";
@@ -200,7 +210,7 @@ function rejectionHint(
         : code === "RUN_NOT_FOUND"
           ? " 해당 실행이 더 이상 최신 실행이 아니어서 초안을 만들지 않았어요."
           : code === "ACTIVE_RUN"
-            ? " 프로젝트나 Runtime에 활성 실행이 있어 초안을 만들지 않았어요."
+            ? m(msg` 프로젝트나 Runtime에 활성 실행이 있어 초안을 만들지 않았어요.`)
             : code === "STALE_PROJECT"
               ? " 초안을 만들기 전에 프로젝트가 바뀌었어요. 초안을 만들지 않았으니 새 상태가 표시되면 다시 요청해 주세요."
               : "";
@@ -225,7 +235,7 @@ export function WeavraControls({
   );
   const view = Option.getOrUndefined(AsyncResult.value(observationResult));
   const environment = useEnvironment(environmentId);
-  const invoke = useAtomCommand(command, { reportFailure: false, reportDefect: false });
+  const invoke = useAtomCommand(command, { reportFailure: false });
   const [goal, setGoal] = useState("");
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
@@ -261,6 +271,7 @@ export function WeavraControls({
   const [factStatement, setFactStatement] = useState("");
   const [factPreview, setFactPreview] = useState<WeavraFactPreview | null>(null);
   const [preparedFactDraft, setPreparedFactDraft] = useState<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Invalidate outstanding Runtime commands and confirmation dialogs when their settings panel unmounts.
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -349,6 +360,7 @@ export function WeavraControls({
     complexCriteria,
     complexRows,
   });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A pending external confirmation dialog must revalidate against the latest committed observation before sending a command.
   useLayoutEffect(() => {
     latest.current = {
       fresh,
@@ -483,15 +495,20 @@ export function WeavraControls({
       expectedProjectRevision: current.state.projectRevision,
     };
   };
-  const submit = async (request: WeavraControlMutation, confirmation?: string) => {
+  const submit = (request: WeavraControlMutation, confirmation?: string) => {
     if (pending.current || !latest.current.fresh || !mounted.current) return;
     pending.current = true;
     setCommandState({
       status: "submitting",
       message: confirmation
-        ? "명시적인 확인을 기다리고 있어요."
-        : "Runtime에 명령을 보내고 있어요.",
+        ? m(msg`명시적인 확인을 기다리고 있어요.`)
+        : m(msg`Runtime에 명령을 보내고 있어요.`),
     });
+    return send(request, confirmation).finally(() => {
+      pending.current = false;
+    });
+  };
+  const send = async (request: WeavraControlMutation, confirmation?: string) => {
     try {
       if (confirmation && !(await requestConfirmDialog(confirmation))) {
         if (mounted.current) setCommandState(idle);
@@ -523,7 +540,7 @@ export function WeavraControls({
       ) {
         setCommandState({
           status: "rejected",
-          message: "Runtime 상태가 바뀌었어요. 새 상태를 검토한 뒤 다시 요청해 주세요.",
+          message: m(msg`Runtime 상태가 바뀌었어요. 새 상태를 검토한 뒤 다시 요청해 주세요.`),
         });
         return;
       }
@@ -532,8 +549,9 @@ export function WeavraControls({
       if (!AsyncResult.isSuccess(result)) {
         setCommandState({
           status: "transport-error",
-          message:
-            "통신 오류로 명령 결과를 확인할 수 없어요. 새로운 Runtime 상태를 기다려 주세요. 자동 재시도는 보내지 않았어요.",
+          message: m(
+            msg`통신 오류로 명령 결과를 확인할 수 없어요. 새로운 Runtime 상태를 기다려 주세요. 자동 재시도는 보내지 않았어요.`,
+          ),
         });
         return;
       }
@@ -542,7 +560,9 @@ export function WeavraControls({
         const code = response.error.code;
         setCommandState({
           status: "rejected",
-          message: `Runtime이 명령을 거부했어요: ${code}.${rejectionHint(request, code, complexSupported)} 새 상태를 검토한 뒤 다시 시도해 주세요.`,
+          message: m(
+            msg`Runtime이 명령을 거부했어요: ${{ value1: code }}.${{ value2: rejectionHint(request, code, complexSupported) }} 새 상태를 검토한 뒤 다시 시도해 주세요.`,
+          ),
         });
         return;
       }
@@ -553,13 +573,16 @@ export function WeavraControls({
         if (!loaded) {
           setCommandState({
             status: "rejected",
-            message: "Runtime이 다른 계획 요청의 초안을 반환해 불러오지 않았어요.",
+            message: m(msg`Runtime이 다른 계획 요청의 초안을 반환해 불러오지 않았어요.`),
           });
           return;
         }
         const rows = latest.current.complexRows;
         if (rows.length > 0 && !plannerDraftUnchanged(loaded, toComplexDraft(rows))) {
-          setCommandState({ status: "submitting", message: "명시적인 확인을 기다리고 있어요." });
+          setCommandState({
+            status: "submitting",
+            message: m(msg`명시적인 확인을 기다리고 있어요.`),
+          });
           const replace = await requestConfirmDialog(
             `편집기의 ${rows.length}개 작업을 계획 담당이 제안한 ${loaded.draft.tasks.length}개 작업으로 바꿀까요?\n현재 목록은 보존하지 않아요. 아직 검토하지 않은 제안이니 각 작업·담당 범위·검사를 확인한 뒤 준비해 주세요.`,
           );
@@ -567,7 +590,7 @@ export function WeavraControls({
           if (!replace) {
             setCommandState({
               status: "idle",
-              message: "편집기의 작업 목록을 유지했어요. 새 내용을 불러오지 않았어요.",
+              message: m(msg`편집기의 작업 목록을 유지했어요. 새 내용을 불러오지 않았어요.`),
             });
             return;
           }
@@ -577,8 +600,9 @@ export function WeavraControls({
         setDerivedDraft(null);
         setCommandState({
           status: "accepted",
-          message:
-            "계획 담당 제안을 편집기로 불러왔어요. 각 작업·파일 담당 범위·검사를 검토한 뒤 준비해 주세요. 아직 준비하거나 실행하지 않았어요.",
+          message: m(
+            msg`계획 담당 제안을 편집기로 불러왔어요. 각 작업·파일 담당 범위·검사를 검토한 뒤 준비해 주세요. 아직 준비하거나 실행하지 않았어요.`,
+          ),
         });
       } else if (response.data.kind === "derived-draft") {
         // Candidate data for the editor only: nothing is prepared, confirmed, stored or run.
@@ -590,15 +614,16 @@ export function WeavraControls({
         if (!derived) {
           setCommandState({
             status: "rejected",
-            message: "Runtime이 요청한 실행과 다른 초안을 반환해 불러오지 않았어요.",
+            message: m(msg`Runtime이 요청한 실행과 다른 초안을 반환해 불러오지 않았어요.`),
           });
           return;
         }
         if (!derivedDraftFitsEditor(derived)) {
           setCommandState({
             status: "rejected",
-            message:
-              "생성된 목표나 수용 기준을 한 줄에 하나씩 편집하면 원문이 달라져요. 불러오지 않았으니 작업 계획을 직접 작성해 주세요.",
+            message: m(
+              msg`생성된 목표나 수용 기준을 한 줄에 하나씩 편집하면 원문이 달라져요. 불러오지 않았으니 작업 계획을 직접 작성해 주세요.`,
+            ),
           });
           return;
         }
@@ -612,7 +637,10 @@ export function WeavraControls({
           editor.acceptanceStatements.length === 0 &&
           current.complexRows.length === 0;
         if (!empty && !derivedDraftUnchanged(derived, editor)) {
-          setCommandState({ status: "submitting", message: "명시적인 확인을 기다리고 있어요." });
+          setCommandState({
+            status: "submitting",
+            message: m(msg`명시적인 확인을 기다리고 있어요.`),
+          });
           const replace = await requestConfirmDialog(
             `편집기의 목표·수용 기준·작업을 다음 실행에서 만든 초안으로 바꿀까요? 실행 ${derived.runId} (${derived.sourceStatus})\n현재 편집 내용은 보존하지 않아요. 각 작업·담당 범위·검사를 확인한 뒤 준비해 주세요.`,
           );
@@ -620,8 +648,9 @@ export function WeavraControls({
           if (!replace) {
             setCommandState({
               status: "idle",
-              message:
-                "편집기의 목표·수용 기준·작업 목록을 유지했어요. 새 내용을 불러오지 않았어요.",
+              message: m(
+                msg`편집기의 목표·수용 기준·작업 목록을 유지했어요. 새 내용을 불러오지 않았어요.`,
+              ),
             });
             return;
           }
@@ -634,7 +663,9 @@ export function WeavraControls({
         setLoadedDraft(null);
         setCommandState({
           status: "accepted",
-          message: `다음 실행의 초안을 편집기로 불러왔어요: ${derived.runId}. 남은 변경을 정리하고 각 작업·담당 범위·검사를 검토한 뒤 준비해 주세요. 아직 준비하거나 실행하지 않았어요.`,
+          message: m(
+            msg`다음 실행의 초안을 편집기로 불러왔어요: ${{ value1: derived.runId }}. 남은 변경을 정리하고 각 작업·담당 범위·검사를 검토한 뒤 준비해 주세요. 아직 준비하거나 실행하지 않았어요.`,
+          ),
         });
       } else if (response.data.kind === "prepared") {
         setFactPreview(null);
@@ -650,8 +681,9 @@ export function WeavraControls({
         );
         setCommandState({
           status: "accepted",
-          message:
-            "Runtime이 계획을 준비했어요. 워크플로는 시작하지 않았으니 미리보기를 검토하고 직접 확인해 주세요.",
+          message: m(
+            msg`Runtime이 계획을 준비했어요. 워크플로는 시작하지 않았으니 미리보기를 검토하고 직접 확인해 주세요.`,
+          ),
         });
       } else if (response.data.kind === "browser-state") {
         setBrowserInspection({
@@ -665,8 +697,9 @@ export function WeavraControls({
         setPreparedBrowserDraft(null);
         setCommandState({
           status: "accepted",
-          message:
-            "Runtime에서 브라우저 관찰 후보와 증거를 불러왔어요. 과거 캡처는 현재 페이지의 검사 결과가 아니에요.",
+          message: m(
+            msg`Runtime에서 브라우저 관찰 후보와 증거를 불러왔어요. 과거 캡처는 현재 페이지의 검사 결과가 아니에요.`,
+          ),
         });
       } else if (response.data.kind === "browser-prepared") {
         setFactPreview(null);
@@ -677,8 +710,9 @@ export function WeavraControls({
         setPreparedDraft(null);
         setCommandState({
           status: "accepted",
-          message:
-            "Runtime이 브라우저 검사 등록 미리보기를 준비했어요. 예상 결과를 검토하고 직접 확인해 주세요. 아직 등록하지 않았어요.",
+          message: m(
+            msg`Runtime이 브라우저 검사 등록 미리보기를 준비했어요. 예상 결과를 검토하고 직접 확인해 주세요. 아직 등록하지 않았어요.`,
+          ),
         });
       } else if (response.data.kind === "browser-registered") {
         setBrowserPreview(null);
@@ -686,8 +720,9 @@ export function WeavraControls({
         setBrowserInspection(null);
         setCommandState({
           status: "accepted",
-          message:
-            "Runtime이 등록 요청을 확인했어요. 브라우저 증거를 새로고침해 등록 내용을 확인해 주세요. 등록은 통과나 완료 판정이 아니며 검증마다 새 격리 캡처가 필요해요.",
+          message: m(
+            msg`Runtime이 등록 요청을 확인했어요. 브라우저 증거를 새로고침해 등록 내용을 확인해 주세요. 등록은 통과나 완료 판정이 아니며 검증마다 새 격리 캡처가 필요해요.`,
+          ),
         });
       } else if (response.data.kind === "fact-prepared") {
         setFactPreview(response.data.preview);
@@ -698,41 +733,50 @@ export function WeavraControls({
         setPreparedBrowserDraft(null);
         setCommandState({
           status: "accepted",
-          message:
-            "Runtime이 사실 후보를 준비했어요. 출처와 내용을 검토해 주세요. 확인 전에는 저장하지 않아요.",
+          message: m(
+            msg`Runtime이 사실 후보를 준비했어요. 출처와 내용을 검토해 주세요. 확인 전에는 저장하지 않아요.`,
+          ),
         });
       } else if (response.data.kind === "fact-confirmed") {
         setFactPreview(null);
         setPreparedFactDraft(null);
         setCommandState({
           status: "accepted",
-          message:
-            "검토를 기록했어요. Runtime의 공식 사실 상태를 기다리고 있으며 이 응답은 유효·통과·완료 판정이 아니에요.",
+          message: m(
+            msg`검토를 기록했어요. Runtime의 공식 사실 상태를 기다리고 있으며 이 응답은 유효·통과·완료 판정이 아니에요.`,
+          ),
         });
       } else {
         setCommandState({
           status: "accepted",
           message:
             request.type === "workflow.cancel"
-              ? "취소 요청을 받았어요. 공식 종료 상태와 쓰기 잠금 해제를 기다려 주세요. 일부 변경은 남아 있어요."
+              ? m(
+                  msg`취소 요청을 받았어요. 공식 종료 상태와 쓰기 잠금 해제를 기다려 주세요. 일부 변경은 남아 있어요.`,
+                )
               : request.type === "approval.resolve"
-                ? "대기 중인 요청에 대한 결정을 받았어요. 승인 검증·사용·완료 판단은 계속 Runtime이 담당해요."
+                ? m(
+                    msg`대기 중인 요청에 대한 결정을 받았어요. 승인 검증·사용·완료 판단은 계속 Runtime이 담당해요.`,
+                  )
                 : request.type === "planner.start"
-                  ? "계획 생성을 시작했어요. Runtime이 백그라운드에서 후보를 만들며 작업을 실행하지 않아요. 직접 불러오기 전에는 편집기에 반영하지 않아요."
+                  ? m(
+                      msg`계획 생성을 시작했어요. Runtime이 백그라운드에서 후보를 만들며 작업을 실행하지 않아요. 직접 불러오기 전에는 편집기에 반영하지 않아요.`,
+                    )
                   : request.type === "planner.cancel"
-                    ? "계획 취소 요청을 받았어요. Runtime의 취소됨 보고를 기다려 주세요."
-                    : "시작 요청을 받았어요. 공식 실행 상태를 기다리고 있으며 이 응답만으로 성공을 판단하지 않아요.",
+                    ? m(msg`계획 취소 요청을 받았어요. Runtime의 취소됨 보고를 기다려 주세요.`)
+                    : m(
+                        msg`시작 요청을 받았어요. 공식 실행 상태를 기다리고 있으며 이 응답만으로 성공을 판단하지 않아요.`,
+                      ),
         });
       }
     } catch {
       if (mounted.current)
         setCommandState({
           status: "transport-error",
-          message:
-            "통신 오류로 명령 결과를 확인할 수 없어요. 새로운 Runtime 상태를 확인해 주세요. 작업이 실패했다고 단정하지 마세요.",
+          message: m(
+            msg`통신 오류로 명령 결과를 확인할 수 없어요. 새로운 Runtime 상태를 확인해 주세요. 작업이 실패했다고 단정하지 마세요.`,
+          ),
         });
-    } finally {
-      pending.current = false;
     }
   };
   const invalidateDraft = () => {
@@ -777,8 +821,12 @@ export function WeavraControls({
       setCommandState({
         status: "rejected",
         message: complex
-          ? "작업 계획을 확인해 주세요. 작업마다 제목(최대 80자)·목표(최대 300자)·중복 없는 검사 ID 1~16개가 필요해요. 검사 ID에는 영문자·숫자·점·밑줄·콜론·하이픈만 쓸 수 있어요. 파일 담당 범위는 정확한 프로젝트 상대 경로 최대 16개이며 와일드카드 패턴·점 경로·역슬래시·앞뒤 슬래시는 허용하지 않아요. 전체 계획은 12,288바이트 이내여야 해요."
-          : "목표·실행 절차 JSON·수용 기준을 확인해 주세요. 비어 있지 않은 기준을 각 500자 이내로 최대 16개 입력할 수 있어요.",
+          ? m(
+              msg`작업 계획을 확인해 주세요. 작업마다 제목(최대 80자)·목표(최대 300자)·중복 없는 검사 ID 1~16개가 필요해요. 검사 ID에는 영문자·숫자·점·밑줄·콜론·하이픈만 쓸 수 있어요. 파일 담당 범위는 정확한 프로젝트 상대 경로 최대 16개이며 와일드카드 패턴·점 경로·역슬래시·앞뒤 슬래시는 허용하지 않아요. 전체 계획은 12,288바이트 이내여야 해요.`,
+            )
+          : m(
+              msg`목표·실행 절차 JSON·수용 기준을 확인해 주세요. 비어 있지 않은 기준을 각 500자 이내로 최대 16개 입력할 수 있어요.`,
+            ),
       });
     }
   };
@@ -850,8 +898,9 @@ export function WeavraControls({
     } catch {
       setCommandState({
         status: "rejected",
-        message:
-          "계획 담당에 보낼 목표나 수용 기준을 확인해 주세요. 목표는 최대 2,048자, 기준은 각 500자 이내로 1~16개예요.",
+        message: m(
+          msg`계획 담당에 보낼 목표나 수용 기준을 확인해 주세요. 목표는 최대 2,048자, 기준은 각 500자 이내로 1~16개예요.`,
+        ),
       });
     }
   };
@@ -899,8 +948,9 @@ export function WeavraControls({
     } catch {
       setCommandState({
         status: "rejected",
-        message:
-          "검사 이름은 영문자나 숫자로 시작하는 1~64자로 입력해 주세요. 영문자·숫자·점·하이픈·밑줄만 사용할 수 있고, 지원하는 범위의 예상 결과가 필요해요.",
+        message: m(
+          msg`검사 이름은 영문자나 숫자로 시작하는 1~64자로 입력해 주세요. 영문자·숫자·점·하이픈·밑줄만 사용할 수 있고, 지원하는 범위의 예상 결과가 필요해요.`,
+        ),
       });
     }
   };
@@ -932,7 +982,9 @@ export function WeavraControls({
     } catch {
       setCommandState({
         status: "rejected",
-        message: "프로젝트 상대 출처 경로(최대 256자)와 짧은 설명(최대 500자)을 입력해 주세요.",
+        message: m(
+          msg`프로젝트 상대 출처 경로(최대 256자)와 짧은 설명(최대 500자)을 입력해 주세요.`,
+        ),
       });
     }
   };
@@ -953,19 +1005,23 @@ export function WeavraControls({
     <SettingsSection id="weavra-controls" title={ko.runtime.controls.sectionTitle}>
       <SettingsGroup divided={false} className="space-y-5 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-medium">Runtime 실행 제어</h3>
+          <h3 className="text-sm font-medium">
+            <T>Runtime 실행 제어</T>
+          </h3>
           <Badge variant={fresh ? "info" : "outline"}>
-            {fresh ? "제어 연결됨" : "제어할 수 없음"}
+            {fresh ? m(msg`제어 연결됨`) : m(msg`제어할 수 없음`)}
           </Badge>
         </div>
         <div className="space-y-2 text-sm">
           <p className="break-words font-medium">
-            {environment?.label ?? "연결 이름 확인 안 됨"} ·{" "}
-            {projectName ?? workspaceRoot.split(/[\\/]/).findLast(Boolean) ?? "프로젝트"}
+            {environment?.label ?? m(msg`연결 이름 확인 안 됨`)} ·{" "}
+            {projectName ?? workspaceRoot.split(/[\\/]/).findLast(Boolean) ?? m(msg`프로젝트`)}
           </p>
           <p className="text-muted-foreground">
-            Runtime은 작업을 준비하고 Kernel은 검증·완료를 판단해요. 연결이 끊겨도 작업을 자동으로
-            재개하거나 요청을 대기열에 넣지 않아요.
+            <T>
+              Runtime은 작업을 준비하고 Kernel은 검증·완료를 판단해요. 연결이 끊겨도 작업을 자동으로
+              재개하거나 요청을 대기열에 넣지 않아요.
+            </T>
           </p>
           <Button
             size="default"
@@ -973,7 +1029,7 @@ export function WeavraControls({
             aria-expanded={diagnosticsOpen}
             onClick={() => setDiagnosticsOpen(!diagnosticsOpen)}
           >
-            연결 진단 정보
+            <T>연결 진단 정보</T>
           </Button>
           {diagnosticsOpen && (
             <div className="space-y-3 rounded-md border border-border p-3">
@@ -990,18 +1046,22 @@ export function WeavraControls({
                 variant="outline"
                 onClick={async () => {
                   try {
-                    await writeTextToClipboard(
+                    const copied = await writeTextToClipboard(
                       diagnostics.map(([label, value]) => `${label}: ${value}`).join("\n"),
-                      "Runtime 진단",
+                      namedClipboardTarget("Runtime 진단"),
                     );
-                    setCopyStatus("진단 정보를 복사했어요.");
+                    setCopyStatus(
+                      copied
+                        ? m(msg`진단 정보를 복사했어요.`)
+                        : m(msg`복사하지 못했어요. 진단 정보를 선택해 복사해 주세요.`),
+                    );
                   } catch (error) {
                     if (!(error instanceof Error)) throw error;
-                    setCopyStatus("복사하지 못했어요. 진단 정보를 선택해 복사해 주세요.");
+                    setCopyStatus(m(msg`복사하지 못했어요. 진단 정보를 선택해 복사해 주세요.`));
                   }
                 }}
               >
-                진단 정보 복사
+                <T>진단 정보 복사</T>
               </Button>
               <p role="status">{copyStatus}</p>
             </div>
@@ -1030,28 +1090,37 @@ export function WeavraControls({
         {run && (
           <div className="space-y-2 rounded-md border border-border p-3 text-xs">
             <p>
-              공식 실행: <code className="break-all">{run.runId}</code>
+              <T>공식 실행: </T>
+              <code className="break-all">{run.runId}</code>
             </p>
             <p>
-              저장된 상태: <strong>{weavraLabel(run.status)}</strong> · 실행 리비전:{" "}
-              {state?.stateRevision ?? ko.common.unknown} · 프로젝트 리비전:{" "}
-              {state?.projectRevision ?? ko.common.unknown}
+              <T>저장된 상태: </T>
+              <strong>{weavraLabel(run.status)}</strong>
+              <T> · 실행 리비전:</T> {state?.stateRevision ?? ko.common.unknown}
+              <T> · 프로젝트 리비전:</T> {state?.projectRevision ?? ko.common.unknown}
             </p>
             <p>
-              소유 프로세스 작업:{" "}
-              {state?.busy ? (state.cancelling ? "취소 요청됨; 정리 대기" : "진행 중") : "대기"} ·
-              쓰기 잠금 존재: {weavraLabel(state?.snapshot.status.writerPresent)}
+              <T>소유 프로세스 작업:</T>{" "}
+              {state?.busy
+                ? state.cancelling
+                  ? m(msg`취소 요청됨; 정리 대기`)
+                  : m(msg`진행 중`)
+                : m(msg`대기`)}
+              <T> · 쓰기 잠금 존재: </T>
+              {weavraLabel(state?.snapshot.status.writerPresent)}
             </p>
-            <p>작업 공간의 일부 변경을 자동으로 되돌리지 않아요.</p>
+            <p>
+              <T>작업 공간의 일부 변경을 자동으로 되돌리지 않아요.</T>
+            </p>
             <a
               href="#weavra-evidence"
               className="inline-flex rounded-sm underline underline-offset-4 hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
-              수용 기준과 검증 증거 확인
+              <T>수용 기준과 검증 증거 확인</T>
             </a>
             {canCancel && (
               <Button size="sm" variant="outline" onClick={cancel}>
-                워크플로 취소
+                <T>워크플로 취소</T>
               </Button>
             )}
           </div>
@@ -1069,48 +1138,62 @@ export function WeavraControls({
         ) : (
           run?.workflow === "COMPLEX" && (
             <p className="text-xs text-muted-foreground">
-              이 Runtime은 복합 작업 상세를 제공하지 않아요. 위의 공식 실행 상태만 실행 결과로
-              판단해요.
+              <T>
+                이 Runtime은 복합 작업 상세를 제공하지 않아요. 위의 공식 실행 상태만 실행 결과로
+                판단해요.
+              </T>
             </p>
           )
         )}
         {rerunOffered && run && state?.complexExecution && (
           <section
-            aria-label="미완료 복합 작업"
+            aria-label={m(msg`미완료 복합 작업`)}
             className="space-y-2 rounded-md border border-border p-3 text-xs"
           >
             <p>
-              실행 {run.runId} 종료 상태: {weavraLabel(run.status)} 미완료:{" "}
+              <T>실행 </T>
+              {run.runId}
+              <T> 종료 상태: </T>
+              {weavraLabel(run.status)} 미완료:{" "}
               {state.complexExecution.tasks.filter((task) => task.status !== "COMPLETED").length} /{" "}
-              {state.complexExecution.tasks.length} 개 작업이 미완료 상태예요. 다시 계획하면
-              Runtime이 새 실행의 초안을 만들어요. 완료한 작업은 읽기 전용으로 다시 검증하고 미완료
-              작업은 담당 범위를 유지해요. 이전 작업·증거를 재사용하지 않으며 직접 준비·확인하기
-              전에는 시작하지 않아요.
+              {state.complexExecution.tasks.length}
+              <T>
+                {" "}
+                개 작업이 미완료 상태예요. 다시 계획하면 Runtime이 새 실행의 초안을 만들어요. 완료한
+                작업은 읽기 전용으로 다시 검증하고 미완료 작업은 담당 범위를 유지해요. 이전
+                작업·증거를 재사용하지 않으며 직접 준비·확인하기 전에는 시작하지 않아요.
+              </T>
             </p>
             <Button size="sm" variant="outline" disabled={!canDerive} onClick={derive}>
-              미완료 작업 다시 계획
+              <T>미완료 작업 다시 계획</T>
             </Button>
           </section>
         )}
         {foreignActiveRun && (
           <p
-            aria-label="다른 소유자가 사용 중인 프로젝트"
+            aria-label={m(msg`다른 소유자가 사용 중인 프로젝트`)}
             className="text-xs text-muted-foreground"
           >
-            다른 Runtime 소유자가 이 프로젝트의 활성 실행을 관리하고 있어요. 소유 프로세스가
-            종료됐다면 워크플로 준비 시 해당 실행을 중단됨으로 기록해요. 작업은 재개하지 않고 일부
-            변경을 보존해요. 소유자가 실행 중이거나 종료를 확인할 수 없으면 요청을 거부해요.
+            <T>
+              다른 Runtime 소유자가 이 프로젝트의 활성 실행을 관리하고 있어요. 소유 프로세스가
+              종료됐다면 워크플로 준비 시 해당 실행을 중단됨으로 기록해요. 작업은 재개하지 않고 일부
+              변경을 보존해요. 소유자가 실행 중이거나 종료를 확인할 수 없으면 요청을 거부해요.
+            </T>
           </p>
         )}
         {staleWriter && (
           <p
-            aria-label="최근 실행 종료 후 남은 쓰기 잠금"
+            aria-label={m(msg`최근 실행 종료 후 남은 쓰기 잠금`)}
             className="text-xs text-muted-foreground"
           >
-            최근 실행이 종료됐지만 쓰기 잠금이 남아 있어요: {weavraLabel(run?.status)}. 소유
-            프로세스가 종료됐다면 워크플로 준비 시 Runtime이 잠금을 해제해요. 프로젝트 상태가 바뀌어
-            STALE_PROJECT가 반환되면 새 상태를 확인한 뒤 다시 준비해 주세요. 실행 중이거나 종료를
-            확인할 수 없으면 WRITER_PRESENT로 거부해요. 작업을 재개하지 않으며 일부 변경은 보존해요.
+            <T>최근 실행이 종료됐지만 쓰기 잠금이 남아 있어요: </T>
+            {weavraLabel(run?.status)}
+            <T>
+              . 소유 프로세스가 종료됐다면 워크플로 준비 시 Runtime이 잠금을 해제해요. 프로젝트
+              상태가 바뀌어 STALE_PROJECT가 반환되면 새 상태를 확인한 뒤 다시 준비해 주세요. 실행
+              중이거나 종료를 확인할 수 없으면 WRITER_PRESENT로 거부해요. 작업을 재개하지 않으며
+              일부 변경은 보존해요.
+            </T>
           </p>
         )}
         <form
@@ -1121,9 +1204,11 @@ export function WeavraControls({
           }}
         >
           <label className="block space-y-1 text-sm">
-            <span>워크플로 목표</span>
+            <span>
+              <T>워크플로 목표</T>
+            </span>
             <Textarea
-              aria-label="워크플로 목표"
+              aria-label={m(msg`워크플로 목표`)}
               maxLength={2048}
               value={goal}
               onChange={(event) => {
@@ -1131,13 +1216,15 @@ export function WeavraControls({
                 setGoal(event.target.value);
               }}
               disabled={submitting || !fresh || !!state?.busy}
-              placeholder="이 체크아웃에서 수행할 작업을 입력해 주세요"
+              placeholder={m(msg`이 체크아웃에서 수행할 작업을 입력해 주세요`)}
             />
           </label>
           <label className="block space-y-1 text-sm">
-            <span>검토한 실행 절차(선택 사항)</span>
+            <span>
+              <T>검토한 실행 절차(선택 사항)</T>
+            </span>
             <select
-              aria-label="검토한 실행 절차"
+              aria-label={m(msg`검토한 실행 절차`)}
               value={recipeId}
               disabled={submitting || !fresh || !!state?.busy}
               className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
@@ -1151,7 +1238,9 @@ export function WeavraControls({
                 );
               }}
             >
-              <option value="">실행 절차 없음</option>
+              <option value="">
+                <T>실행 절차 없음</T>
+              </option>
               {observation?.capabilities?.recipes.map((recipe) => (
                 <option key={recipe.id} value={recipe.id}>
                   {recipe.title} · v{recipe.version}
@@ -1161,9 +1250,11 @@ export function WeavraControls({
           </label>
           {recipeId && (
             <label className="block space-y-1 text-sm">
-              <span>실행 절차 입력값(JSON 데이터만)</span>
+              <span>
+                <T>실행 절차 입력값(JSON 데이터만)</T>
+              </span>
               <Textarea
-                aria-label="실행 절차 입력값"
+                aria-label={m(msg`실행 절차 입력값`)}
                 value={recipeInputs}
                 maxLength={16384}
                 onChange={(event) => {
@@ -1171,34 +1262,43 @@ export function WeavraControls({
                   setRecipeInputs(event.target.value);
                 }}
                 disabled={submitting || !fresh || !!state?.busy}
-                className="font-mono text-xs"
               />
             </label>
           )}
           {(complexSupported || complexRows.length > 0) && (
             <section
-              aria-label="복합 작업 계획"
+              aria-label={m(msg`복합 작업 계획`)}
               className="space-y-3 rounded-md border border-border p-4"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-sm font-medium">구조화된 작업 계획 · 복합 작업(선택 사항)</h4>
+                <h4 className="text-sm font-medium">
+                  <T>구조화된 작업 계획 · 복합 작업(선택 사항)</T>
+                </h4>
                 <Badge variant={complexSupported ? "outline" : "warning"}>
-                  {complexSupported ? `Runtime 계약 v${complexVersion}` : "제공되지 않음"}
+                  {complexSupported
+                    ? m(msg`Runtime 계약 v${{ value1: complexVersion }}`)
+                    : m(msg`제공되지 않음`)}
                 </Badge>
               </div>
               <p className="text-xs text-muted-foreground">
-                Runtime이 복합 작업으로 분류한 목표에만 적용해요.{" "}
+                <T>Runtime이 복합 작업으로 분류한 목표에만 적용해요.</T>{" "}
                 {complexVersion === 2
-                  ? "선행 작업이 끝난 작업은 Runtime에 설정된 한도까지 동시에 구현할 수 있어요. 검사와 검토는 계획 순서대로 하나씩 진행해요. 순서를 정하려면 의존성을 추가해 주세요."
-                  : "하나의 Runtime 소유 실행에서 순서대로 하나씩 진행해요."}{" "}
-                Runtime이 작업 ID를 부여하고 의존성·수용 기준 범위·정확한 파일 담당 범위·등록 검사를
-                검증해요. 확인 후에는 계획을 편집할 수 없어요.
+                  ? m(
+                      msg`선행 작업이 끝난 작업은 Runtime에 설정된 한도까지 동시에 구현할 수 있어요. 검사와 검토는 계획 순서대로 하나씩 진행해요. 순서를 정하려면 의존성을 추가해 주세요.`,
+                    )
+                  : m(msg`하나의 Runtime 소유 실행에서 순서대로 하나씩 진행해요.`)}{" "}
+                <T>
+                  Runtime이 작업 ID를 부여하고 의존성·수용 기준 범위·정확한 파일 담당 범위·등록
+                  검사를 검증해요. 확인 후에는 계획을 편집할 수 없어요.
+                </T>
               </p>
               {(complexRows.length > 0 || plannerExposed) && (
                 <label className="block space-y-1 text-sm">
-                  <span>상위 수용 기준 · 한 줄에 하나씩(1~16개)</span>
+                  <span>
+                    <T>상위 수용 기준 · 한 줄에 하나씩(1~16개)</T>
+                  </span>
                   <Textarea
-                    aria-label="복합 작업 수용 기준"
+                    aria-label={m(msg`복합 작업 수용 기준`)}
                     value={complexCriteria}
                     maxLength={16384}
                     disabled={!canEditDraft || !complexSupported}
@@ -1212,48 +1312,60 @@ export function WeavraControls({
               {loadedDraft && loadedUnchanged && (
                 <div
                   role="note"
-                  aria-label="불러온 계획 담당 제안"
+                  aria-label={m(msg`불러온 계획 담당 제안`)}
                   className="space-y-1 rounded-md border border-warning/50 p-3 text-xs"
                 >
                   <p className="font-medium">
-                    준비하기 전에 각 작업·파일 담당 범위·검사를 검토해 주세요.
+                    <T>준비하기 전에 각 작업·파일 담당 범위·검사를 검토해 주세요.</T>
                   </p>
                   <p className="text-muted-foreground">
-                    아직 편집하지 않은 계획 담당 제안이에요. 준비 시 다시 검증하며 Runtime
-                    미리보기를 확인하기 전에는 실행하지 않아요.
+                    <T>
+                      아직 편집하지 않은 계획 담당 제안이에요. 준비 시 다시 검증하며 Runtime
+                      미리보기를 확인하기 전에는 실행하지 않아요.
+                    </T>
                   </p>
                   {loadedCurrent === false && (
-                    <p>계획 생성 후 프로젝트나 설정이 바뀌어 현재 상태와 다를 수 있어요.</p>
+                    <p>
+                      <T>계획 생성 후 프로젝트나 설정이 바뀌어 현재 상태와 다를 수 있어요.</T>
+                    </p>
                   )}
                   {editorDigest !== loadedDraft.requestDigest && (
-                    <p>편집기의 현재 목표·수용 기준과 다른 내용으로 만든 계획이에요.</p>
+                    <p>
+                      <T>편집기의 현재 목표·수용 기준과 다른 내용으로 만든 계획이에요.</T>
+                    </p>
                   )}
                 </div>
               )}
               {derivedShown && derivedDraft && (
                 <section
-                  aria-label="다시 실행할 작업 초안"
+                  aria-label={m(msg`다시 실행할 작업 초안`)}
                   className="space-y-2 rounded-md border border-warning/50 p-3 text-xs"
                 >
                   {derivedUnchanged ? (
                     <p className="font-medium">{derivedBanner(derivedDraft)}</p>
                   ) : (
                     <p>
-                      편집기의 내용이 생성된 초안에서 바뀌었어요. 아래 준비 검사와 메모는 최초
-                      초안에 관한 것이며, 준비 시 편집기 내용을 다시 검사해요.
+                      <T>
+                        편집기의 내용이 생성된 초안에서 바뀌었어요. 아래 준비 검사와 메모는 최초
+                        초안에 관한 것이며, 준비 시 편집기 내용을 다시 검사해요.
+                      </T>
                     </p>
                   )}
                   <p className="text-muted-foreground">
-                    파일 담당 범위는 초안 생성 시점의 파일을 기준으로 해요. 남은 변경을 직접
-                    커밋하거나 정리한 뒤 초안을 다시 만들어 생성·수정 구분을 체크아웃과 맞춰 주세요.
-                    일반적인 새 실행이며 이전 작업이나 증거를 재사용하지 않아요.
+                    <T>
+                      파일 담당 범위는 초안 생성 시점의 파일을 기준으로 해요. 남은 변경을 직접
+                      커밋하거나 정리한 뒤 초안을 다시 만들어 생성·수정 구분을 체크아웃과 맞춰
+                      주세요. 일반적인 새 실행이며 이전 작업이나 증거를 재사용하지 않아요.
+                    </T>
                   </p>
-                  <div aria-label="남은 변경사항" className="space-y-1">
+                  <div aria-label={m(msg`남은 변경사항`)} className="space-y-1">
                     {derivedDraft.leftovers.clean === false ? (
                       <>
                         <p>
-                          이 변경을 직접 커밋하거나 정리하기 전에는 새 실행을 시작할 수 없어요.
-                          Runtime은 둘 다 자동으로 하지 않아요.
+                          <T>
+                            이 변경을 직접 커밋하거나 정리하기 전에는 새 실행을 시작할 수 없어요.
+                            Runtime은 둘 다 자동으로 하지 않아요.
+                          </T>
                         </p>
                         <ul className="space-y-0.5 font-mono">
                           {derivedDraft.leftovers.paths.map((path) => (
@@ -1264,27 +1376,37 @@ export function WeavraControls({
                         </ul>
                         {derivedDraft.leftovers.truncated && (
                           <p>
-                            표시하지 못한 변경이 더 있어요. 목록은 경로 200개 또는 16,384바이트까지
-                            표시해요.
+                            <T>
+                              표시하지 못한 변경이 더 있어요. 목록은 경로 200개 또는
+                              16,384바이트까지 표시해요.
+                            </T>
                           </p>
                         )}
                       </>
                     ) : derivedDraft.leftovers.clean === null ? (
                       <p>
-                        작업 공간 상태를 확인할 수 없어요. 초안 생성 시 Git 변경 조회가 실패해 새
-                        실행을 막는 변경이 남아 있을 수 있어요.
+                        <T>
+                          작업 공간 상태를 확인할 수 없어요. 초안 생성 시 Git 변경 조회가 실패해 새
+                          실행을 막는 변경이 남아 있을 수 있어요.
+                        </T>
                       </p>
                     ) : (
-                      <p>초안 생성 시 남은 변경사항이 없었어요.</p>
+                      <p>
+                        <T>초안 생성 시 남은 변경사항이 없었어요.</T>
+                      </p>
                     )}
                   </div>
-                  <p aria-label="준비 검사">
+                  <p aria-label={m(msg`준비 검사`)}>
                     {derivedDraft.prepareCheck.ok
-                      ? "초안 생성 시 준비 검사를 통과했어요. 미리보기가 아니며 준비 시 편집기 내용을 다시 검사해요."
-                      : `초안 생성 시 준비 검사에서 거부됨: ${derivedDraft.prepareCheck.code}. 메모에서 사유를 확인하고 작업 계획을 수정한 뒤 준비해 주세요.`}
+                      ? m(
+                          msg`초안 생성 시 준비 검사를 통과했어요. 미리보기가 아니며 준비 시 편집기 내용을 다시 검사해요.`,
+                        )
+                      : m(
+                          msg`초안 생성 시 준비 검사에서 거부됨: ${{ value1: derivedDraft.prepareCheck.code }}. 메모에서 사유를 확인하고 작업 계획을 수정한 뒤 준비해 주세요.`,
+                        )}
                   </p>
                   {derivedDraft.notes.length > 0 && (
-                    <ul aria-label="초안 생성 메모" className="space-y-0.5">
+                    <ul aria-label={m(msg`초안 생성 메모`)} className="space-y-0.5">
                       {derivedDraft.notes.map((note, position) => (
                         // Fixed-template notes may repeat; their position is their identity.
                         // oxlint-disable-next-line react/no-array-index-key
@@ -1295,7 +1417,7 @@ export function WeavraControls({
                     </ul>
                   )}
                   <Button size="sm" variant="outline" disabled={!canDerive} onClick={derive}>
-                    초안 다시 만들기
+                    <T>초안 다시 만들기</T>
                   </Button>
                 </section>
               )}
@@ -1305,16 +1427,19 @@ export function WeavraControls({
                 return (
                   <fieldset
                     key={task}
-                    aria-label={`작업 ${task}`}
+                    aria-label={m(msg`작업 ${{ value1: task }}`)}
                     className="space-y-2 rounded-md border border-border p-3 text-sm"
                   >
-                    <legend className="px-1 text-xs font-medium">작업 {task}</legend>
+                    <legend className="px-1 text-xs font-medium">
+                      <T>작업 </T>
+                      {task}
+                    </legend>
                     <input
-                      aria-label={`작업 ${task} 제목`}
+                      aria-label={m(msg`작업 ${{ value1: task }} 제목`)}
                       value={row.title}
                       maxLength={80}
                       disabled={!editable}
-                      placeholder="짧은 제목"
+                      placeholder={m(msg`짧은 제목`)}
                       className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
                       onChange={(event) => {
                         const title = event.target.value;
@@ -1322,11 +1447,11 @@ export function WeavraControls({
                       }}
                     />
                     <Textarea
-                      aria-label={`작업 ${task} 목표`}
+                      aria-label={m(msg`작업 ${{ value1: task }} 목표`)}
                       value={row.goal}
                       maxLength={300}
                       disabled={!editable}
-                      placeholder="상위 목표에서 이 작업이 맡을 범위"
+                      placeholder={m(msg`상위 목표에서 이 작업이 맡을 범위`)}
                       onChange={(event) => {
                         const taskGoal = event.target.value;
                         editComplexRow(index, (current) => ({ ...current, goal: taskGoal }));
@@ -1334,13 +1459,17 @@ export function WeavraControls({
                     />
                     {index > 0 && (
                       <div className="flex flex-wrap gap-3 text-xs">
-                        <span className="text-muted-foreground">선행 작업</span>
+                        <span className="text-muted-foreground">
+                          <T>선행 작업</T>
+                        </span>
                         {Array.from({ length: index }, (_, earlier) => earlier + 1).map(
                           (dependency) => (
                             <label key={dependency} className="flex items-center gap-1">
                               <input
                                 type="checkbox"
-                                aria-label={`작업 ${task}의 선행 작업 ${dependency}`}
+                                aria-label={m(
+                                  msg`작업 ${{ value1: task }}의 선행 작업 ${{ value2: dependency }}`,
+                                )}
                                 checked={row.dependsOnIndexes.includes(dependency)}
                                 disabled={!editable}
                                 onChange={() =>
@@ -1350,21 +1479,26 @@ export function WeavraControls({
                                   }))
                                 }
                               />
-                              작업 {dependency}
+                              <T>작업 </T>
+                              {dependency}
                             </label>
                           ),
                         )}
                       </div>
                     )}
                     <div className="space-y-1 text-xs">
-                      <span className="text-muted-foreground">이 작업이 충족할 수용 기준</span>
+                      <span className="text-muted-foreground">
+                        <T>이 작업이 충족할 수용 기준</T>
+                      </span>
                       {lines(complexCriteria).map((statement, position) => (
                         // A criterion's number is its position; the draft sends 1-based indexes.
                         // oxlint-disable-next-line react/no-array-index-key
                         <label key={position} className="flex items-start gap-1 break-words">
                           <input
                             type="checkbox"
-                            aria-label={`작업 ${task}의 수용 기준 연결 ${position + 1}`}
+                            aria-label={m(
+                              msg`작업 ${{ value1: task }}의 수용 기준 연결 ${{ value2: position + 1 }}`,
+                            )}
                             checked={row.criterionIndexes.includes(position + 1)}
                             disabled={!editable}
                             onChange={() =>
@@ -1380,14 +1514,16 @@ export function WeavraControls({
                     </div>
                     <div className="space-y-1 text-xs">
                       <span className="text-muted-foreground">
-                        정확한 파일 담당 범위 · 권한 부여가 아니에요
+                        <T>정확한 파일 담당 범위 · 권한 부여가 아니에요</T>
                       </span>
                       {row.ownership.map((claim, position) => (
                         // Claims are positional rows of controlled inputs and are never reordered.
                         // oxlint-disable-next-line react/no-array-index-key
                         <div key={position} className="flex flex-wrap items-center gap-2">
                           <select
-                            aria-label={`작업 ${task} 담당 범위 ${position + 1} 종류`}
+                            aria-label={m(
+                              msg`작업 ${{ value1: task }} 담당 범위 ${{ value2: position + 1 }} 종류`,
+                            )}
                             value={claim.operation}
                             disabled={!editable}
                             className="h-8 rounded-md border border-input bg-background px-2 text-xs"
@@ -1411,7 +1547,9 @@ export function WeavraControls({
                             <option value="delete">{weavraLabel("delete")}</option>
                           </select>
                           <input
-                            aria-label={`작업 ${task} 담당 범위 ${position + 1} 경로`}
+                            aria-label={m(
+                              msg`작업 ${{ value1: task }} 담당 범위 ${{ value2: position + 1 }} 경로`,
+                            )}
                             value={claim.path}
                             maxLength={256}
                             disabled={!editable}
@@ -1430,7 +1568,9 @@ export function WeavraControls({
                           <Button
                             size="sm"
                             variant="outline"
-                            aria-label={`작업 ${task} 담당 범위 ${position + 1} 제거`}
+                            aria-label={m(
+                              msg`작업 ${{ value1: task }} 담당 범위 ${{ value2: position + 1 }} 제거`,
+                            )}
                             disabled={!editable}
                             onClick={() =>
                               editComplexRow(index, (current) => ({
@@ -1439,14 +1579,14 @@ export function WeavraControls({
                               }))
                             }
                           >
-                            제거
+                            <T>제거</T>
                           </Button>
                         </div>
                       ))}
                       <Button
                         size="sm"
                         variant="outline"
-                        aria-label={`작업 ${task}에 파일 담당 범위 추가`}
+                        aria-label={m(msg`작업 ${{ value1: task }}에 파일 담당 범위 추가`)}
                         disabled={!editable || row.ownership.length >= 16}
                         onClick={() =>
                           editComplexRow(index, (current) => ({
@@ -1455,15 +1595,15 @@ export function WeavraControls({
                           }))
                         }
                       >
-                        파일 담당 범위 추가
+                        <T>파일 담당 범위 추가</T>
                       </Button>
                     </div>
                     <input
-                      aria-label={`작업 ${task}의 검사 ID`}
+                      aria-label={m(msg`작업 ${{ value1: task }}의 검사 ID`)}
                       value={row.checkIds}
                       maxLength={2200}
                       disabled={!editable}
-                      placeholder="등록 검사 ID를 공백으로 구분해 주세요"
+                      placeholder={m(msg`등록 검사 ID를 공백으로 구분해 주세요`)}
                       className="h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs"
                       onChange={(event) => {
                         const checkIds = event.target.value;
@@ -1480,7 +1620,7 @@ export function WeavraControls({
                   disabled={!canEditDraft || !complexSupported || complexRows.length >= 8}
                   onClick={() => editComplexRows((rows) => [...rows, emptyComplexRow])}
                 >
-                  작업 추가
+                  <T>작업 추가</T>
                 </Button>
                 {complexRows.length > 0 && (
                   <>
@@ -1490,7 +1630,7 @@ export function WeavraControls({
                       disabled={!canEditDraft || !complexSupported}
                       onClick={() => editComplexRows((rows) => rows.slice(0, -1))}
                     >
-                      마지막 작업 제거
+                      <T>마지막 작업 제거</T>
                     </Button>
                     <Button
                       size="sm"
@@ -1502,7 +1642,7 @@ export function WeavraControls({
                         setDerivedDraft(null);
                       }}
                     >
-                      작업 계획 비우기
+                      <T>작업 계획 비우기</T>
                     </Button>
                   </>
                 )}
@@ -1513,13 +1653,19 @@ export function WeavraControls({
                   className="space-y-3 border-t border-border pt-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h5 className="text-sm font-medium">계획 담당 · 작업 목록 제안</h5>
-                    <Badge variant="outline">검토 전 후보</Badge>
+                    <h5 className="text-sm font-medium">
+                      <T>계획 담당 · 작업 목록 제안</T>
+                    </h5>
+                    <Badge variant="outline">
+                      <T>검토 전 후보</T>
+                    </Badge>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Runtime이 설정된 계획 모델을 최대 3회 호출해 목표와 수용 기준에 맞는 작업 목록을
-                    제안받아요. 파일명·프로젝트 지침·검토한 사실만 제한된 범위로 전달해요. 제안을
-                    자동으로 불러오거나 준비·실행하지 않아요.
+                    <T>
+                      Runtime이 설정된 계획 모델을 최대 3회 호출해 목표와 수용 기준에 맞는 작업
+                      목록을 제안받아요. 파일명·프로젝트 지침·검토한 사실만 제한된 범위로 전달해요.
+                      제안을 자동으로 불러오거나 준비·실행하지 않아요.
+                    </T>
                   </p>
                   <Button
                     size="sm"
@@ -1527,15 +1673,15 @@ export function WeavraControls({
                     disabled={!canStartPlanner}
                     onClick={startPlanner}
                   >
-                    계획 담당으로 초안 만들기
+                    <T>계획 담당으로 초안 만들기</T>
                   </Button>
                   {planner?.status === "RUNNING" && (
                     <div
-                      aria-label="계획 담당 실행 중"
+                      aria-label={m(msg`계획 담당 실행 중`)}
                       className="space-y-2 rounded-md border border-border p-3 text-xs"
                     >
                       <p>
-                        계획 생성 중 · 경과{" "}
+                        <T>계획 생성 중 · 경과</T>{" "}
                         {plannerSeconds(plannerElapsedMs(planner, observation?.observedAt ?? null))}{" "}
                         · {plannerRoute(planner.route)} · {plannerUsage(planner.usage)}
                       </p>
@@ -1545,75 +1691,94 @@ export function WeavraControls({
                         disabled={!canCancelPlanner}
                         onClick={cancelPlanner}
                       >
-                        계획 생성 취소
+                        <T>계획 생성 취소</T>
                       </Button>
                     </div>
                   )}
                   {plannerProposal && (
                     <section
-                      aria-label="계획 담당 제안"
+                      aria-label={m(msg`계획 담당 제안`)}
                       className="space-y-2 rounded-md border border-warning/50 p-3 text-xs"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h5 className="text-sm font-medium">계획 담당 제안 — 검토 전</h5>
+                        <h5 className="text-sm font-medium">
+                          <T>계획 담당 제안 · 검토 전</T>
+                        </h5>
                         <div className="flex flex-wrap gap-2">
                           {!plannerProposal.current && (
-                            <Badge variant="warning">현재 정보 아님</Badge>
+                            <Badge variant="warning">
+                              <T>현재 정보 아님</T>
+                            </Badge>
                           )}
                           {editorDigest !== plannerProposal.requestDigest && (
-                            <Badge variant="warning">다른 목표 또는 기준</Badge>
+                            <Badge variant="warning">
+                              <T>다른 목표 또는 기준</T>
+                            </Badge>
                           )}
                         </div>
                       </div>
                       <p>
-                        {plannerProposal.taskCount} 개 작업 · {plannerRoute(plannerProposal.route)}{" "}
-                        · {plannerUsage(plannerProposal.usage)}
+                        {plannerProposal.taskCount}
+                        <T> 개 작업 · </T>
+                        {plannerRoute(plannerProposal.route)} ·{" "}
+                        {plannerUsage(plannerProposal.usage)}
                       </p>
                       {!plannerProposal.current && (
                         <p>
-                          계획 생성 후 프로젝트나 설정이 바뀌었어요. 초안으로만 참고해 주세요. 준비
-                          시 전체를 다시 검증해요.
+                          <T>
+                            계획 생성 후 프로젝트나 설정이 바뀌었어요. 초안으로만 참고해 주세요.
+                            준비 시 전체를 다시 검증해요.
+                          </T>
                         </p>
                       )}
                       {editorDigest !== plannerProposal.requestDigest && (
-                        <p>이 제안은 편집기의 목표나 수용 기준과 다른 내용으로 만들었어요.</p>
+                        <p>
+                          <T>이 제안은 편집기의 목표나 수용 기준과 다른 내용으로 만들었어요.</T>
+                        </p>
                       )}
                       <p className="text-muted-foreground">
-                        불러오면 편집기의 작업 목록만 바뀌어요. 직접 준비·확인하기 전에는 실행하지
-                        않아요. 초안을 다시 만들면 이 제안이 교체돼요.
+                        <T>
+                          불러오면 편집기의 작업 목록만 바뀌어요. 직접 준비·확인하기 전에는 실행하지
+                          않아요. 초안을 다시 만들면 이 제안이 교체돼요.
+                        </T>
                       </p>
                       <div className="flex flex-wrap gap-2">
                         <Button size="sm" disabled={!canLoadPlanner} onClick={loadPlannerProposal}>
-                          편집기로 불러오기
+                          <T>편집기로 불러오기</T>
                         </Button>
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() => setDismissedPlanId(plannerProposal.planId)}
                         >
-                          버리기
+                          <T>버리기</T>
                         </Button>
                       </div>
                     </section>
                   )}
                   {planner?.status === "READY" && planner.planId === dismissedPlanId && (
                     <p className="text-xs text-muted-foreground">
-                      앱에서 제안을 버렸어요. Runtime은 계획을 다시 만들거나 실행을 확인할 때까지
-                      보관해요.{" "}
+                      <T>
+                        앱에서 제안을 버렸어요. Runtime은 계획을 다시 만들거나 실행을 확인할 때까지
+                        보관해요.
+                      </T>{" "}
                       <Button size="sm" variant="outline" onClick={() => setDismissedPlanId(null)}>
-                        제안 보기
+                        <T>제안 보기</T>
                       </Button>
                     </p>
                   )}
                   {planner?.status === "FAILED" && planner.failureCode && (
-                    <p aria-label="계획 담당 실패" className="text-xs">
-                      계획 담당 실패: <strong>{planner.failureCode}</strong> —{" "}
-                      {plannerFailureText[planner.failureCode]} 초안을 만들지 못했어요. 준비되면
-                      다시 요청해 주세요.
+                    <p aria-label={m(msg`계획 담당 실패`)} className="text-xs">
+                      <T>계획 담당 실패: </T>
+                      <strong>{planner.failureCode}</strong> ·{" "}
+                      {plannerFailureText[planner.failureCode]}
+                      <T> 초안을 만들지 못했어요. 준비되면 다시 요청해 주세요.</T>
                     </p>
                   )}
                   {planner?.status === "CANCELLED" && (
-                    <p className="text-xs">계획 생성을 취소했어요. 만든 초안은 없어요.</p>
+                    <p className="text-xs">
+                      <T>계획 생성을 취소했어요. 만든 초안은 없어요.</T>
+                    </p>
                   )}
                 </section>
               )}
@@ -1626,22 +1791,23 @@ export function WeavraControls({
             size="default"
             type="submit"
             variant={canPrepareWorkflow && goal.trim() ? "default" : "outline"}
-            className="disabled:bg-muted disabled:text-foreground disabled:opacity-100"
             aria-describedby="weavra-prepare-reason"
             disabled={!canPrepareWorkflow || !goal.trim()}
           >
-            {preview ? "계획 미리보기 새로고침" : "워크플로 준비"}
+            {preview ? m(msg`계획 미리보기 새로고침`) : m(msg`워크플로 준비`)}
           </Button>
         </form>
         {preview && (
           <section
-            aria-label="Runtime 계획 미리보기"
+            aria-label={m(msg`Runtime 계획 미리보기`)}
             className="space-y-4 rounded-md border border-border p-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-sm font-medium">Runtime 계획 미리보기</h4>
+              <h4 className="text-sm font-medium">
+                <T>Runtime 계획 미리보기</T>
+              </h4>
               <Badge variant={previewCurrent ? "info" : "warning"}>
-                {previewCurrent ? "현재 미리보기" : "검토·새로고침 필요"}
+                {previewCurrent ? m(msg`현재 미리보기`) : m(msg`검토·새로고침 필요`)}
               </Badge>
             </div>
             <p className="text-sm">{preview.goal}</p>
@@ -1671,7 +1837,9 @@ export function WeavraControls({
               ))}
             </dl>
             <div className="text-xs">
-              <h5 className="font-medium">Runtime에 등록된 검사</h5>
+              <h5 className="font-medium">
+                <T>Runtime에 등록된 검사</T>
+              </h5>
               <ul className="mt-1 space-y-1">
                 {preview.checks.map((check) => (
                   <li key={check.id}>
@@ -1683,14 +1851,18 @@ export function WeavraControls({
             </div>
             {preview.complexPlan ? (
               <p className="text-xs text-muted-foreground">
-                상위 수용 기준은 작업 계획에서 가져와요. 바꾸려면 작업 계획을 편집하고 다시 준비해
-                주세요.
+                <T>
+                  상위 수용 기준은 작업 계획에서 가져와요. 바꾸려면 작업 계획을 편집하고 다시 준비해
+                  주세요.
+                </T>
               </p>
             ) : (
               <label className="block space-y-1 text-sm">
-                <span>수용 기준 · 한 줄에 하나씩</span>
+                <span>
+                  <T>수용 기준 · 한 줄에 하나씩</T>
+                </span>
                 <Textarea
-                  aria-label="수용 기준"
+                  aria-label={m(msg`수용 기준`)}
                   value={criteria}
                   maxLength={16384}
                   disabled={!fresh || submitting || !!state?.busy}
@@ -1702,9 +1874,9 @@ export function WeavraControls({
               {preview.acceptanceCriteria.map((criterion) => (
                 <li key={criterion.id} className="break-words">
                   {criterion.id}
-                  {preview.complexPlan ? ` · ${criterion.statement}` : ""} · 검사:{" "}
-                  {criterion.checkIds.join(", ") || "없음"} · 독립 검토:{" "}
-                  {criterion.reviewRequired ? "필수" : "필수 아님"}
+                  {preview.complexPlan ? ` · ${criterion.statement}` : ""}
+                  <T> · 검사:</T> {criterion.checkIds.join(", ") || m(msg`없음`)}
+                  <T> · 독립 검토:</T> {criterion.reviewRequired ? m(msg`필수`) : m(msg`필수 아님`)}
                 </li>
               ))}
             </ul>
@@ -1712,31 +1884,39 @@ export function WeavraControls({
               <ComplexPlanView plan={preview.complexPlan} criteria={preview.acceptanceCriteria} />
             )}
             <p className="text-xs text-muted-foreground">
-              기준을 편집하면 새 Runtime 미리보기가 필요해요. 앱은 기준 ID·검증 연결·확정 계약을
-              부여하지 않아요. 확인은 승인 토큰이 아니에요.
+              <T>
+                기준을 편집하면 새 Runtime 미리보기가 필요해요. 앱은 기준 ID·검증 연결·확정 계약을
+                부여하지 않아요. 확인은 승인 토큰이 아니에요.
+              </T>
             </p>
             <Button
               size="sm"
               disabled={!previewCurrent || submitting || !!state?.busy}
               onClick={confirm}
             >
-              확인 후 시작
+              <T>확인 후 시작</T>
             </Button>
           </section>
         )}
         <section
-          aria-label="검토한 프로젝트 사실"
+          aria-label={m(msg`검토한 프로젝트 사실`)}
           className="space-y-4 border-t border-border pt-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-medium">검토한 프로젝트 사실</h3>
-            <Badge variant="outline">참고 자료 전용</Badge>
+            <h3 className="text-sm font-medium">
+              <T>검토한 프로젝트 사실</T>
+            </h3>
+            <Badge variant="outline">
+              <T>참고 자료 전용</T>
+            </Badge>
           </div>
           <p className="text-xs text-muted-foreground">
-            허용된 로컬 소스 하나와 짧은 설명을 대조해 검토해 주세요. 자동 추출이나 공급자 호출은
-            없어요. 비밀값·추론 원문·대화 기록·도구 출력은 넣지 마세요. 사실 정보는 권한을
-            부여하거나 검사·검토를 대신하거나 실행을 완료할 수 없어요. 완료 판정은 Kernel이
-            담당해요.
+            <T>
+              허용된 로컬 소스 하나와 짧은 설명을 대조해 검토해 주세요. 자동 추출이나 공급자 호출은
+              없어요. 비밀값·추론 원문·대화 기록·도구 출력은 넣지 마세요. 사실 정보는 권한을
+              부여하거나 검사·검토를 대신하거나 실행을 완료할 수 없어요. 완료 판정은 Kernel이
+              담당해요.
+            </T>
           </p>
           <form
             className="space-y-3"
@@ -1746,9 +1926,11 @@ export function WeavraControls({
             }}
           >
             <label className="block space-y-1 text-sm">
-              <span>사실 출처 · 프로젝트 상대 파일 경로</span>
+              <span>
+                <T>사실 출처 · 프로젝트 상대 파일 경로</T>
+              </span>
               <Textarea
-                aria-label="사실 출처"
+                aria-label={m(msg`사실 출처`)}
                 rows={1}
                 maxLength={256}
                 value={factSource}
@@ -1762,9 +1944,11 @@ export function WeavraControls({
               />
             </label>
             <label className="block space-y-1 text-sm">
-              <span>사실 설명</span>
+              <span>
+                <T>사실 설명</T>
+              </span>
               <Textarea
-                aria-label="사실 설명"
+                aria-label={m(msg`사실 설명`)}
                 maxLength={500}
                 value={factStatement}
                 disabled={!canPrepare}
@@ -1773,7 +1957,7 @@ export function WeavraControls({
                   setFactPreview(null);
                   setPreparedFactDraft(null);
                 }}
-                placeholder="출처로 확인할 수 있는 짧은 설명 하나"
+                placeholder={m(msg`출처로 확인할 수 있는 짧은 설명 하나`)}
               />
             </label>
             <Button
@@ -1781,36 +1965,46 @@ export function WeavraControls({
               type="submit"
               disabled={!canPrepare || !factSource.trim() || !factStatement.trim()}
             >
-              사실 검토 준비
+              <T>사실 검토 준비</T>
             </Button>
           </form>
           {factPreview && (
             <section
-              aria-label="Runtime 사실 미리보기"
+              aria-label={m(msg`Runtime 사실 미리보기`)}
               className="space-y-3 rounded-md border border-border p-3"
             >
               <Badge variant={factPreviewCurrent ? "info" : "warning"}>
-                {factPreviewCurrent ? "검토 필요 · 저장 전" : "미리보기 변경됨 · 다시 준비"}
+                {factPreviewCurrent
+                  ? m(msg`검토 필요 · 저장 전`)
+                  : m(msg`미리보기 변경됨 · 다시 준비`)}
               </Badge>
               <p className="text-sm">{factPreview.statement}</p>
               <p className="break-all text-xs">출처: {factPreview.sourceRef}</p>
               <p className="break-all font-mono text-xs">다이제스트: {factPreview.sourceDigest}</p>
               <Button size="sm" disabled={!canPrepare || !factPreviewCurrent} onClick={confirmFact}>
-                검토한 사실 확인
+                <T>검토한 사실 확인</T>
               </Button>
             </section>
           )}
-          <div aria-label="Runtime의 공식 프로젝트 사실" className="space-y-3">
+          <div aria-label={m(msg`Runtime의 공식 프로젝트 사실`)} className="space-y-3">
             <p className="text-xs text-muted-foreground">
-              Runtime은 관찰하거나 워커에 전달할 때마다 출처 식별 정보와 다이제스트를 확인해요. 같은
-              출처를 다시 검토하면 사실 ID는 유지하고 검토 내용을 바꿔요. 출처는 최대 16개예요.
+              <T>
+                Runtime은 관찰하거나 워커에 전달할 때마다 출처 식별 정보와 다이제스트를 확인해요.
+                같은 출처를 다시 검토하면 사실 ID는 유지하고 검토 내용을 바꿔요. 출처는 최대
+                16개예요.
+              </T>
             </p>
             {!fresh || state?.projectFacts.status !== "available" ? (
               <p className="text-xs text-muted-foreground">
-                사실 정보를 불러올 수 없거나 관찰이 오래됐어요. 현재 유효한 사실로 판단하지 않아요.
+                <T>
+                  사실 정보를 불러올 수 없거나 관찰이 오래됐어요. 현재 유효한 사실로 판단하지
+                  않아요.
+                </T>
               </p>
             ) : state.projectFacts.entries.length === 0 ? (
-              <p className="text-xs text-muted-foreground">이 체크아웃에는 검토한 사실이 없어요.</p>
+              <p className="text-xs text-muted-foreground">
+                <T>이 체크아웃에는 검토한 사실이 없어요.</T>
+              </p>
             ) : (
               state.projectFacts.entries.map((fact) => (
                 <article
@@ -1826,13 +2020,19 @@ export function WeavraControls({
                   <p className="text-sm">
                     {fact.status === "VALID"
                       ? fact.statement
-                      : "출처가 바뀌었거나 검증할 수 없어요. 설명을 표시하거나 현재 참고 자료로 전달하지 않아요. 직접 다시 검토해 주세요."}
+                      : m(
+                          msg`출처가 바뀌었거나 검증할 수 없어요. 설명을 표시하거나 현재 참고 자료로 전달하지 않아요. 직접 다시 검토해 주세요.`,
+                        )}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    검토 시각: {new Date(fact.reviewedAt).toLocaleString()} · 마지막 Runtime 관찰
-                    시점의 상태
+                    <T>검토 시각: </T>
+                    {new Date(fact.reviewedAt).toLocaleString()}
+                    <T> · 마지막 Runtime 관찰 시점의 상태</T>
                   </p>
-                  <p className="break-all font-mono text-xs">ID: {fact.id}</p>
+                  <p className="break-all font-mono text-xs">
+                    <T>ID: </T>
+                    {fact.id}
+                  </p>
                   <p className="break-all font-mono text-xs">다이제스트: {fact.sourceDigest}</p>
                 </article>
               ))
@@ -1840,14 +2040,16 @@ export function WeavraControls({
           </div>
         </section>
         <section
-          aria-label="브라우저 증거와 검사 등록"
+          aria-label={m(msg`브라우저 증거와 검사 등록`)}
           className="space-y-4 border-t border-border pt-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-medium">브라우저 검사</h3>
+              <h3 className="text-sm font-medium">
+                <T>브라우저 검사</T>
+              </h3>
               <p className="mt-1 text-xs text-muted-foreground">
-                관찰 → 예상 결과 검토 → 등록 → 독립 검증
+                <T>관찰 → 예상 결과 검토 → 등록 → 독립 검증</T>
               </p>
             </div>
             <Button
@@ -1856,24 +2058,30 @@ export function WeavraControls({
               disabled={!fresh || submitting}
               onClick={inspectBrowser}
             >
-              브라우저 증거 새로고침
+              <T>브라우저 증거 새로고침</T>
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            로컬 정적 문서만 지원해요. 후보는 기록된 관찰일 뿐 검사나 현재 페이지 상태의 증거가
-            아니에요. Runtime이 등록과 새 격리 홈 디렉터리·프로필·CDP 파이프 캡처를 수행하고
-            Kernel이 완료를 판정해요. 브라우저 격리는 OS 샌드박스가 아니에요. 개인 브라우저
-            세션·스크립트·상호작용은 허용하지 않아요.
+            <T>
+              로컬 정적 문서만 지원해요. 후보는 기록된 관찰일 뿐 검사나 현재 페이지 상태의 증거가
+              아니에요. Runtime이 등록과 새 격리 홈 디렉터리·프로필·CDP 파이프 캡처를 수행하고
+              Kernel이 완료를 판정해요. 브라우저 격리는 OS 샌드박스가 아니에요. 개인 브라우저
+              세션·스크립트·상호작용은 허용하지 않아요.
+            </T>
           </p>
           {browserInspection && (
             <>
               <Badge variant={browserInspectionCurrent ? "outline" : "warning"}>
-                {browserInspectionCurrent ? "기록된 Runtime 관찰" : "오래된 관찰 · 새로고침 필요"}
+                {browserInspectionCurrent
+                  ? m(msg`기록된 Runtime 관찰`)
+                  : m(msg`오래된 관찰 · 새로고침 필요`)}
               </Badge>
               {browserInspection.data.candidates.length === 0 && (
                 <p className="text-xs text-muted-foreground">
-                  저장된 대상 후보가 없어요. Runtime 브라우저 관찰 명령에서 후보 저장을 명시해
-                  주세요.
+                  <T>
+                    저장된 대상 후보가 없어요. Runtime 브라우저 관찰 명령에서 후보 저장을 명시해
+                    주세요.
+                  </T>
                 </p>
               )}
               <div className="space-y-3">
@@ -1889,7 +2097,9 @@ export function WeavraControls({
                           ? ` · ${item.observation.target.attribute}`
                           : ""}
                       </code>
-                      <Badge variant="warning">후보 전용(CANDIDATE_ONLY)</Badge>
+                      <Badge variant="warning">
+                        <T>후보 전용(CANDIDATE_ONLY)</T>
+                      </Badge>
                     </div>
                     <dl className="grid gap-2 text-xs sm:grid-cols-2">
                       {[
@@ -1927,19 +2137,22 @@ export function WeavraControls({
                         setPreparedBrowserDraft(null);
                       }}
                     >
-                      {candidateId === item.candidateId ? "검토 대상으로 선택됨" : "이 후보 검토"}
+                      {candidateId === item.candidateId
+                        ? m(msg`검토 대상으로 선택됨`)
+                        : m(msg`이 후보 검토`)}
                     </Button>
                   </article>
                 ))}
               </div>
               {browserInspection.data.omittedCandidates > 0 && (
                 <p className="text-xs text-muted-foreground">
-                  {browserInspection.data.omittedCandidates} 개 후보를 표시 한도 때문에 생략했어요.
+                  {browserInspection.data.omittedCandidates}
+                  <T> 개 후보를 표시 한도 때문에 생략했어요.</T>
                 </p>
               )}
               {candidate && (
                 <form
-                  aria-label="브라우저 예상 결과 편집기"
+                  aria-label={m(msg`브라우저 예상 결과 편집기`)}
                   className="space-y-3 rounded-md border border-border p-4"
                   onSubmit={(event) => {
                     event.preventDefault();
@@ -1947,13 +2160,17 @@ export function WeavraControls({
                   }}
                 >
                   <p className="text-xs text-muted-foreground">
-                    관찰한 값은 초안일 뿐이에요. Runtime 미리보기를 요청하기 전에 예상 동작을
-                    검토하고 편집해 주세요.
+                    <T>
+                      관찰한 값은 초안일 뿐이에요. Runtime 미리보기를 요청하기 전에 예상 동작을
+                      검토하고 편집해 주세요.
+                    </T>
                   </p>
                   <label className="block space-y-1 text-sm">
-                    <span>브라우저 검사 이름</span>
+                    <span>
+                      <T>브라우저 검사 이름</T>
+                    </span>
                     <input
-                      aria-label="브라우저 검사 이름"
+                      aria-label={m(msg`브라우저 검사 이름`)}
                       value={browserCheckId}
                       maxLength={64}
                       className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
@@ -1963,9 +2180,11 @@ export function WeavraControls({
                     />
                   </label>
                   <label className="block space-y-1 text-sm">
-                    <span>브라우저 검사 조건</span>
+                    <span>
+                      <T>브라우저 검사 조건</T>
+                    </span>
                     <select
-                      aria-label="브라우저 검사 조건"
+                      aria-label={m(msg`브라우저 검사 조건`)}
                       value={assertionType}
                       className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
                       disabled={!canPrepare || !browserInspectionCurrent}
@@ -1993,9 +2212,11 @@ export function WeavraControls({
                   </label>
                   {assertionType !== "element_exists" && assertionType !== "element_not_exists" && (
                     <label className="block space-y-1 text-sm">
-                      <span>예상 값 · 검토하고 편집해 주세요</span>
+                      <span>
+                        <T>예상 값 · 검토하고 편집해 주세요</T>
+                      </span>
                       <Textarea
-                        aria-label="브라우저 예상 값"
+                        aria-label={m(msg`브라우저 예상 값`)}
                         value={expectedValue}
                         maxLength={1024}
                         disabled={!canPrepare || !browserInspectionCurrent}
@@ -2004,8 +2225,9 @@ export function WeavraControls({
                     </label>
                   )}
                   <p className="text-xs text-muted-foreground">
-                    고정된 대상: {candidate.observation.target.selector} · 검증마다 새 캡처 · 증거
-                    유효 시간 최대 15초
+                    <T>고정된 대상: </T>
+                    {candidate.observation.target.selector}
+                    <T> · 검증마다 새 캡처 · 증거 유효 시간 최대 15초</T>
                   </p>
                   <Button
                     type="submit"
@@ -2017,19 +2239,23 @@ export function WeavraControls({
                       (assertionType === "text_contains" && !expectedValue)
                     }
                   >
-                    브라우저 검사 등록 준비
+                    <T>브라우저 검사 등록 준비</T>
                   </Button>
                 </form>
               )}
               {browserPreview && (
                 <section
-                  aria-label="Runtime 브라우저 등록 미리보기"
+                  aria-label={m(msg`Runtime 브라우저 등록 미리보기`)}
                   className="space-y-3 rounded-md border border-border p-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="text-sm font-medium">Runtime 브라우저 등록 미리보기</h4>
+                    <h4 className="text-sm font-medium">
+                      <T>Runtime 브라우저 등록 미리보기</T>
+                    </h4>
                     <Badge variant={browserPreviewCurrent ? "info" : "warning"}>
-                      {browserPreviewCurrent ? "등록 전에 검토해 주세요" : "미리보기 새로고침 필요"}
+                      {browserPreviewCurrent
+                        ? m(msg`등록 전에 검토해 주세요`)
+                        : m(msg`미리보기 새로고침 필요`)}
                     </Badge>
                   </div>
                   <dl className="grid gap-2 text-xs sm:grid-cols-2">
@@ -2052,22 +2278,28 @@ export function WeavraControls({
                     ))}
                   </dl>
                   <p className="text-xs text-muted-foreground">
-                    확인하면 이 예상 결과만 등록해요. 페이지 캡처·통과 판정·워크플로 시작·자동 수정
-                    허용은 하지 않아요.
+                    <T>
+                      확인하면 이 예상 결과만 등록해요. 페이지 캡처·통과 판정·워크플로 시작·자동
+                      수정 허용은 하지 않아요.
+                    </T>
                   </p>
                   <Button
                     size="sm"
                     disabled={!canPrepare || !browserPreviewCurrent}
                     onClick={confirmBrowser}
                   >
-                    브라우저 검사 등록 확인
+                    <T>브라우저 검사 등록 확인</T>
                   </Button>
                 </section>
               )}
               <div className="space-y-2 text-xs">
-                <h4 className="font-medium">Runtime 등록 목록 · 기록된 상태</h4>
+                <h4 className="font-medium">
+                  <T>Runtime 등록 목록 · 기록된 상태</T>
+                </h4>
                 {browserInspection.data.checks.length === 0 && (
-                  <p className="text-muted-foreground">표시할 등록된 브라우저 검사가 없어요.</p>
+                  <p className="text-muted-foreground">
+                    <T>표시할 등록된 브라우저 검사가 없어요.</T>
+                  </p>
                 )}
                 {browserInspection.data.checks.map(({ check, required }) => (
                   <div
@@ -2076,7 +2308,9 @@ export function WeavraControls({
                   >
                     <p>
                       {check.checkId} · {required ? "required" : "optional"} ·{" "}
-                      <strong>등록됨, 아직 미검증</strong>
+                      <strong>
+                        <T>등록됨, 아직 미검증</T>
+                      </strong>
                     </p>
                     <p className="break-all">
                       {check.documentIdentity} · {check.target.selector}
@@ -2089,18 +2323,26 @@ export function WeavraControls({
                 ))}
                 {browserInspection.data.omittedChecks > 0 && (
                   <p className="text-muted-foreground">
-                    {browserInspection.data.omittedChecks} 개 검사를 생략했어요.
+                    {browserInspection.data.omittedChecks}
+                    <T> 개 검사를 생략했어요.</T>
                   </p>
                 )}
               </div>
               <div className="space-y-2 text-xs">
-                <h4 className="font-medium">최근 저장된 실행 · 기록된 브라우저 증거</h4>
+                <h4 className="font-medium">
+                  <T>최근 저장된 실행 · 기록된 브라우저 증거</T>
+                </h4>
                 <p className="text-muted-foreground">
-                  기록된 통과 결과는 해당 캡처·실행·단계·리비전에만 적용돼요. 현재 페이지 상태가
-                  아니에요. 증거가 없거나 불러올 수 없을 때 과거에 통과한 실행으로 대체하지 않아요.
+                  <T>
+                    기록된 통과 결과는 해당 캡처·실행·단계·리비전에만 적용돼요. 현재 페이지 상태가
+                    아니에요. 증거가 없거나 불러올 수 없을 때 과거에 통과한 실행으로 대체하지
+                    않아요.
+                  </T>
                 </p>
                 {browserInspection.data.evidence.length === 0 && (
-                  <p className="text-muted-foreground">최근 실행에 브라우저 검증 증거가 없어요.</p>
+                  <p className="text-muted-foreground">
+                    <T>최근 실행에 브라우저 검증 증거가 없어요.</T>
+                  </p>
                 )}
                 {browserInspection.data.evidence.map((entry) => (
                   <div
@@ -2108,36 +2350,44 @@ export function WeavraControls({
                     className="space-y-1 rounded-md border border-border p-3"
                   >
                     <p>
-                      {entry.checkId} · {entry.step?.stepId ?? "단계 미확인"} ·{" "}
+                      {entry.checkId} · {entry.step?.stepId ?? m(msg`단계 미확인`)} ·{" "}
                       <strong>{weavraLabel(entry.status)}</strong>
                     </p>
                     <p className="break-all">
-                      실행 {entry.runId} · 리비전 {entry.revision}
+                      <T>실행 </T>
+                      {entry.runId}
+                      <T> · 리비전 </T>
+                      {entry.revision}
                     </p>
                     {entry.browser ? (
                       <>
                         <p>
-                          캡처 시각 {new Date(entry.browser.capturedAt).toLocaleString()} · 정리
-                          상태 {entry.browser.cleanup}
+                          <T>캡처 시각 </T>
+                          {new Date(entry.browser.capturedAt).toLocaleString()}
+                          <T> · 정리 상태 </T>
+                          {entry.browser.cleanup}
                         </p>
                         <p className="break-all">{entry.browser.documentIdentity}</p>
                         <p className="break-all text-muted-foreground">
-                          등록 정보 {entry.browser.registrationDigest}
+                          <T>등록 정보 </T>
+                          {entry.browser.registrationDigest}
                         </p>
                         <p className="break-all text-muted-foreground">
-                          문서 {entry.browser.documentDigest}
+                          <T>문서 </T>
+                          {entry.browser.documentDigest}
                         </p>
                       </>
                     ) : (
                       <p className="text-muted-foreground">
-                        이 결과에 사용할 수 있는 브라우저 캡처 정보가 없어요.
+                        <T>이 결과에 사용할 수 있는 브라우저 캡처 정보가 없어요.</T>
                       </p>
                     )}
                   </div>
                 ))}
                 {browserInspection.data.omittedEvidence > 0 && (
                   <p className="text-muted-foreground">
-                    {browserInspection.data.omittedEvidence} 개 브라우저 결과를 생략했어요.
+                    {browserInspection.data.omittedEvidence}
+                    <T> 개 브라우저 결과를 생략했어요.</T>
                   </p>
                 )}
               </div>
@@ -2146,10 +2396,12 @@ export function WeavraControls({
         </section>
         {approval && (
           <section
-            aria-label="대기 중인 R3 승인"
+            aria-label={m(msg`대기 중인 R3 승인`)}
             className="space-y-3 rounded-md border border-warning/50 p-4 text-sm"
           >
-            <h4 className="font-medium">대기 중인 R3 승인 · 파일 하나 삭제</h4>
+            <h4 className="font-medium">
+              <T>대기 중인 R3 승인 · 파일 하나 삭제</T>
+            </h4>
             <p>{approval.explanation}</p>
             <dl className="grid gap-2 text-xs sm:grid-cols-2">
               {[
@@ -2173,8 +2425,10 @@ export function WeavraControls({
               ))}
             </dl>
             <p className="text-xs text-muted-foreground">
-              기본 선택은 거부예요. 세션 전체 권한·범위 확대·자동 되돌리기는 없어요. 승인만으로
-              통과나 완료가 되지는 않아요.
+              <T>
+                기본 선택은 거부예요. 세션 전체 권한·범위 확대·자동 되돌리기는 없어요. 승인만으로
+                통과나 완료가 되지는 않아요.
+              </T>
             </p>
             <div className="flex flex-wrap gap-2">
               <Button
@@ -2183,14 +2437,14 @@ export function WeavraControls({
                 disabled={submitting || approval.expiresAt <= observedAt}
                 onClick={() => resolveApproval("reject")}
               >
-                거부
+                <T>거부</T>
               </Button>
               <Button
                 size="sm"
                 disabled={submitting || approval.expiresAt <= observedAt}
                 onClick={() => resolveApproval("approve")}
               >
-                이번만 승인
+                <T>이번만 승인</T>
               </Button>
             </div>
           </section>

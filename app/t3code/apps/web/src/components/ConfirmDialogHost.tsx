@@ -1,15 +1,16 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { msg, T, useMessages } from "gt-react";
+import { useSyncExternalStore } from "react";
 
 import {
   completeConfirmDialogClose,
   readConfirmDialogState,
-  registerConfirmDialogHost,
   respondToConfirmDialog,
-  subscribeConfirmDialog,
+  subscribeConfirmDialogHost,
 } from "../confirmDialog";
 import {
   AlertDialog,
   AlertDialogClose,
+  AlertDialogAction,
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
@@ -17,17 +18,20 @@ import {
   AlertDialogTitle,
 } from "./ui/alert-dialog";
 import { Button } from "./ui/button";
-import { ko } from "~/i18n/ko";
+import type { MessageResolver } from "../i18n/messages";
 
 type ConfirmationCopy = {
   readonly title: string;
   readonly description: string | null;
 };
 
-function resolveConfirmDialogCopy(message: string): ConfirmationCopy {
+// LocalApi.confirm takes one string; translated questions may end in a full-width mark.
+const QUESTION_MARK = /[?？]/;
+
+function resolveConfirmDialogCopy(message: string, resolve: MessageResolver): ConfirmationCopy {
   const normalizedMessage = message.trim();
   const lines = normalizedMessage.split("\n");
-  const questionLineIndex = lines.findIndex((line) => line.trim().endsWith("?"));
+  const questionLineIndex = lines.findIndex((line) => QUESTION_MARK.test(line.trim().slice(-1)));
 
   if (questionLineIndex >= 0) {
     const title = lines[questionLineIndex]!.trim();
@@ -38,7 +42,7 @@ function resolveConfirmDialogCopy(message: string): ConfirmationCopy {
     return { title, description: description || null };
   }
 
-  const questionMarkIndex = normalizedMessage.indexOf("?");
+  const questionMarkIndex = normalizedMessage.search(QUESTION_MARK);
   if (questionMarkIndex >= 0) {
     return {
       title: normalizedMessage.slice(0, questionMarkIndex + 1).trim(),
@@ -47,26 +51,22 @@ function resolveConfirmDialogCopy(message: string): ConfirmationCopy {
   }
 
   return {
-    title: ko.projects.confirmDialog.title,
-    description: normalizedMessage || ko.projects.confirmDialog.description,
+    title: resolve(msg("Confirm action")),
+    description: normalizedMessage || resolve(msg("This action requires your confirmation.")),
   };
 }
 
 export function ConfirmDialogHost() {
-  const titleRef = useRef<HTMLHeadingElement>(null);
+  const m = useMessages();
   const state = useSyncExternalStore(
-    subscribeConfirmDialog,
+    subscribeConfirmDialogHost,
     readConfirmDialogState,
     readConfirmDialogState,
   );
 
-  useEffect(() => registerConfirmDialogHost(), []);
-
-  const copy =
-    state.status !== "idle" && state.title !== undefined
-      ? { title: state.title, description: state.message }
-      : resolveConfirmDialogCopy(state.status === "idle" ? "" : state.message);
+  const copy = resolveConfirmDialogCopy(state.status === "idle" ? "" : state.message, m);
   const confirmVariant = state.status === "idle" ? "default" : state.variant;
+  const focusConfirm = state.status !== "idle" && state.initialFocus === "confirm";
   const onCancel = () => respondToConfirmDialog(false);
   const onConfirm = () => respondToConfirmDialog(true);
 
@@ -80,43 +80,28 @@ export function ConfirmDialogHost() {
         if (!open) completeConfirmDialogClose();
       }}
     >
-      <AlertDialogPopup className="max-w-lg" initialFocus={titleRef}>
+      <AlertDialogPopup>
         <AlertDialogHeader>
-          <AlertDialogTitle
-            ref={titleRef}
-            tabIndex={-1}
-            className="wrap-anywhere break-keep rounded-sm leading-snug focus:outline-2 focus:outline-offset-4 focus:outline-foreground"
-          >
-            {copy.title}
-          </AlertDialogTitle>
+          <AlertDialogTitle>{copy.title}</AlertDialogTitle>
           {copy.description ? (
-            <AlertDialogDescription className="wrap-anywhere break-keep whitespace-pre-line text-sm text-popover-foreground">
+            <AlertDialogDescription className="whitespace-pre-line">
               {copy.description}
             </AlertDialogDescription>
           ) : null}
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogClose
-            render={
-              <Button
-                variant="outline"
-                size="lg"
-                className="rounded-none border-foreground text-sm focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-foreground [:hover,[data-pressed]]:border-foreground"
-              />
-            }
-          >
-            {ko.common.cancel}
+          <AlertDialogClose render={<Button variant="outline" />}>
+            <T>Cancel</T>
           </AlertDialogClose>
-          <Button
-            variant={confirmVariant === "destructive" ? "destructive-outline" : confirmVariant}
-            size="lg"
-            className="rounded-none border-foreground text-sm focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-foreground [:hover,[data-pressed]]:border-foreground"
-            onClick={onConfirm}
-          >
-            {state.status !== "idle"
-              ? (state.confirmLabel ?? ko.common.confirm)
-              : ko.common.confirm}
-          </Button>
+          {focusConfirm && confirmVariant === "default" ? (
+            <AlertDialogAction onClick={onConfirm}>
+              <T>Confirm</T>
+            </AlertDialogAction>
+          ) : (
+            <Button variant={confirmVariant} onClick={onConfirm}>
+              <T>Confirm</T>
+            </Button>
+          )}
         </AlertDialogFooter>
       </AlertDialogPopup>
     </AlertDialog>

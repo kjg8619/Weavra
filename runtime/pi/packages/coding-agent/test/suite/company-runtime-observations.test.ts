@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Context, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PiAgentExecutor } from "../../../company-runtime/src/agent-runner.ts";
 import { parseRuntimeConfig, type RuntimeConfig } from "../../../company-runtime/src/config.ts";
@@ -158,7 +159,7 @@ function host(allowRun = false, events?: RuntimeEventSink) {
 			registerCommand: (name, command) => {
 				commands.set(name, command);
 			},
-			on: (_name: string, _handler: unknown) => {},
+			on: ((_name: string, _handler: unknown) => {}) as unknown as ExtensionAPI["on"],
 		},
 		{ agentDir, createModels, events },
 	);

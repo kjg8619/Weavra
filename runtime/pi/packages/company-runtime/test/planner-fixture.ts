@@ -8,6 +8,7 @@ import {
 	fauxAssistantMessage,
 	fauxToolCall,
 	InMemoryCredentialStore,
+	type JsonObject,
 } from "@earendil-works/pi-ai";
 import { type FauxProviderRegistration, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -64,7 +65,7 @@ export const DRAFT = {
 };
 
 export function submission(args: unknown, id?: string): AssistantMessage {
-	return fauxAssistantMessage(fauxToolCall("submit_plan_draft", args as Record<string, unknown>, id ? { id } : {}), {
+	return fauxAssistantMessage(fauxToolCall("submit_plan_draft", args as JsonObject, id ? { id } : {}), {
 		stopReason: "toolUse",
 	});
 }

@@ -124,6 +124,7 @@ beforeEach(async () => {
 	};
 	await symlink(process.execPath, join(bin, "node"));
 	await copyFile(join(packageRoot, "bin/weavra"), launcher);
+	await copyFile(join(packageRoot, "package.json"), join(dirname(extension), "../package.json"));
 	await copyFile(join(packageRoot, "src/launcher-worktrees.ts"), join(dirname(extension), "launcher-worktrees.ts"));
 	await copyFile(join(packageRoot, "src/launcher-home.ts"), join(dirname(extension), "launcher-home.ts"));
 	await mkdir(join(root, ".weavra"), { mode: 0o700 });

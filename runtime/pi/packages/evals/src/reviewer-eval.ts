@@ -15,6 +15,7 @@ import {
 	fauxProvider,
 	fauxToolCall,
 	InMemoryModelsStore,
+	type JsonObject,
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
@@ -301,7 +302,7 @@ export function formatReviewerEvalMarkdown(record: ReviewerEvalRecord): string {
 	return lines.join("\n");
 }
 
-const tool = (name: string, args: Record<string, unknown>) =>
+const tool = (name: string, args: JsonObject) =>
 	fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 
 /** The Runtime's worker prompt: the JSON request in the first user message. */

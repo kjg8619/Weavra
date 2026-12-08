@@ -40,6 +40,9 @@ import { snapshotProjectInstructions } from "./project-instructions.ts";
 import { resolveProjectProtectedPaths } from "./project-protection.ts";
 import { acceptanceStatementsError, buildTaskContract } from "./task-contract.ts";
 
+/** Ends the Planner conversation after the current answer: the Host decides every continuation. */
+const END_TURN = { action: "end" } as const;
+
 /**
  * V0.8B Planner (docs/architecture/PLANNER_DRAFT.md §4–§6): a tool-less model session that proposes a COMPLEX draft
  * as candidate data. It has no Run, runId, ActionAudit or measurement step, and no authority: the Host dry-runs each
@@ -599,42 +602,42 @@ export async function runPlannerSession(options: PlannerSessionOptions): Promise
 			turn = await evaluate(message);
 		});
 		// The Host's decision point after every answer; nothing else continues the conversation.
-		agent.shouldStopAfterTurn = () => {
+		agent.finishTurn = async () => {
 			const current = turn;
 			turn = undefined;
-			if (signal.aborted || failure) return true;
+			if (signal.aborted || failure) return END_TURN;
 			if (!current) {
 				fail("PROVIDER_ERROR");
-				return true;
+				return END_TURN;
 			}
 			if (current.kind === "accepted") {
 				accepted = current.draft;
-				return true;
+				return END_TURN;
 			}
-			if (current.kind === "failed") return true;
+			if (current.kind === "failed") return END_TURN;
 			if (current.kind === "rejected") {
 				if (correctionUsed) {
 					fail("DRAFT_INVALID");
-					return true;
+					return END_TURN;
 				}
 				// The correction is the tool result already in the transcript; the loop continues with it.
 				correctionUsed = true;
 				granted = true;
-				return false;
+				return undefined;
 			}
 			// A reminder, when used, comes first: after a correction a missing submission is the invalid draft.
 			if (correctionUsed) {
 				fail("DRAFT_INVALID");
-				return true;
+				return END_TURN;
 			}
 			if (reminderUsed) {
 				fail("NO_DRAFT");
-				return true;
+				return END_TURN;
 			}
 			reminderUsed = true;
 			granted = true;
 			agent.steer({ role: "user", content: [{ type: "text", text: PLANNER_REMINDER }], timestamp: Date.now() });
-			return false;
+			return undefined;
 		};
 		await session.prompt(options.context.prompt, { expandPromptTemplates: false });
 	} catch (error) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build Weavra runtime binaries for all platforms locally.
-# Nested inherited workflows are historical, not publication authority.
+# Mirrors .github/workflows/build-binaries.yml
 #
 # Usage:
 #   ./scripts/build-binaries.sh [--skip-install] [--skip-build] [--offline-model-data] [--platform <platform>] [--out <dir>]
@@ -122,15 +122,19 @@ for platform in "${PLATFORMS[@]}"; do
     fi
 
     # Bun compiled executables only embed worker scripts when they are passed as
-    # explicit build entrypoints. The runtime can still use new URL(...), but the
-    # worker must be present in the compiled executable.
+    # explicit build entrypoints. Bun places them at their path relative to the
+    # common directory of all entrypoints, so the main entry must stay in dist/
+    # for the worker specifiers in the runtime to resolve.
     #
     # Disable cwd bunfig.toml autoload so project preload scripts cannot crash the
-    # standalone binary before the runtime starts (see #7684).
+    # standalone binary before the runtime starts (see #7684). Disable cwd .env autoload so
+    # project env files do not leak into the runtime's environment (see #10473). Enable
+    # package.json autoload so extension dependencies resolve through their
+    # package.json main/exports entries instead of only a root index.* (see #12012).
     if [[ "$platform" == windows-* ]]; then
-        bun build --compile --no-compile-autoload-bunfig --target="$bun_target" ./dist/bun/cli.js ./src/utils/image-resize-worker.ts --outfile "$OUTPUT_DIR/$platform/weavra-runtime.exe"
+        bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json --target="$bun_target" ./dist/bun/cli.js ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts --outfile "$OUTPUT_DIR/$platform/weavra-runtime.exe"
     else
-        bun build --compile --no-compile-autoload-bunfig --target="$bun_target" ./dist/bun/cli.js ./src/utils/image-resize-worker.ts --outfile "$OUTPUT_DIR/$platform/weavra-runtime"
+        bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json --target="$bun_target" ./dist/bun/cli.js ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts --outfile "$OUTPUT_DIR/$platform/weavra-runtime"
     fi
 done
 

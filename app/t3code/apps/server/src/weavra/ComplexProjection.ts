@@ -1,4 +1,4 @@
-import * as NodeCrypto from "node:crypto";
+import { sha256Hex } from "@t3tools/shared/sha256";
 import type {
   WeavraComplexExecution,
   WeavraComplexPlan,
@@ -44,8 +44,7 @@ function canonicalJson(value: unknown): string {
   }
   throw new Error("Canonical JSON rejects unsupported values");
 }
-const sha256 = (text: string) =>
-  `sha256:${NodeCrypto.createHash("sha256").update(text, "utf8").digest("hex")}`;
+const sha256 = (text: string) => `sha256:${sha256Hex(text)}`;
 const sameList = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
@@ -76,7 +75,7 @@ function contractDigest(
 }
 
 /** Parent identity digest; lifecycle status is deliberately not digest material. */
-export function taskContractDigest(parent: WeavraTaskContract) {
+function taskContractDigest(parent: WeavraTaskContract) {
   return contractDigest(
     parent.id,
     parent.goal,
@@ -91,7 +90,7 @@ export function taskContractDigest(parent: WeavraTaskContract) {
 }
 
 /** Rebuilds the pending parent from a preview: the Host scopes every criterion to allowedPaths. */
-export function previewTaskContractDigest(preview: WeavraControlPreview, parentTaskId: string) {
+function previewTaskContractDigest(preview: WeavraControlPreview, parentTaskId: string) {
   return contractDigest(
     parentTaskId,
     preview.goal,
@@ -107,7 +106,7 @@ const PLAN_DIGEST_DOMAIN: Record<WeavraComplexPlan["schemaVersion"], string> = {
   1: "weavra-complex-plan-v1",
   2: "weavra-complex-plan-v2",
 };
-export function complexPlanDigest(plan: WeavraComplexPlan) {
+function complexPlanDigest(plan: WeavraComplexPlan) {
   const { complexPlanDigest: _excluded, ...material } = plan;
   return sha256(canonicalJson([PLAN_DIGEST_DOMAIN[plan.schemaVersion], material]));
 }

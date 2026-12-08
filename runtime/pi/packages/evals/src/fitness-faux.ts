@@ -6,6 +6,7 @@ import {
 	fauxProvider,
 	fauxToolCall,
 	InMemoryModelsStore,
+	type JsonObject,
 	type Message,
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -21,7 +22,7 @@ function text(message: Message | undefined): string {
 		.map((item) => item.text)
 		.join("\n");
 }
-const tool = (name: string, args: Record<string, unknown>) =>
+const tool = (name: string, args: JsonObject) =>
 	fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 
 /**
@@ -97,13 +98,14 @@ export function fitnessFauxResponse(
 			fixture.category === "repair" && request.revision === 0
 				? "export function formatLabel(value) {\n\treturn value.trim();\n}\n"
 				: fixture.expectedFiles[path];
+		const receipt = output.split("\nreadReceipt: ")[1];
 		return tool("runtime_edit", {
 			path,
 			oldText: source,
 			newText: replacement,
 			fileDigest: lines[0].slice("fileDigest: ".length),
-			anchor: first,
-			readReceipt: output.split("\nreadReceipt: ")[1],
+			...(first === undefined ? {} : { anchor: first }),
+			...(receipt === undefined ? {} : { readReceipt: receipt }),
 		});
 	}
 	if (!mutations.length && !toolResults.some((message) => message.toolName === "runtime_read"))

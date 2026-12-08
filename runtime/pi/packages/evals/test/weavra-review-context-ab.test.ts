@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import { createWorkerTools, WORKER_FILE_TOOLS } from "../../company-runtime/src/agent-tools.ts";
 import { fileDigest } from "../../company-runtime/src/anchored-edit.ts";
@@ -130,7 +130,7 @@ async function compare(mode: "disabled" | "bounded", defect: boolean) {
 									parameters,
 									signal,
 									undefined,
-									{} as ExtensionContext,
+									{} as ExtensionToolContext,
 								);
 								return output.content
 									.filter((part) => part.type === "text")

@@ -1,5 +1,4 @@
 import { it } from "@effect/vitest";
-import { CommandId, MessageId, WS_METHODS } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -9,72 +8,8 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { expect } from "vite-plus/test";
 
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
-import { makeEnvironmentWeavraTaskState, requestWeavraTask } from "./weavraTask.ts";
-import {
-  decodeTask,
-  environmentId,
-  input,
-  makeSession,
-  projectId,
-  setup,
-  task,
-  threadId,
-  waitFor,
-} from "./weavraTaskTestFixture.ts";
-
-for (const capabilities of [{}, { weavraTasks: false }]) {
-  it.effect(
-    `sends zero task RPCs without explicit capability (${JSON.stringify(capabilities)})`,
-    () =>
-      Effect.gen(function* () {
-        const remote = yield* makeSession(capabilities);
-        const supervisor = yield* setup(remote.session);
-        const state = yield* makeEnvironmentWeavraTaskState(input).pipe(
-          Effect.provideService(EnvironmentSupervisor, supervisor),
-        );
-        yield* waitFor(state, (view) => view.support === "unsupported");
-        expect(yield* Queue.size(remote.subscriptions)).toBe(0);
-        const result = yield* requestWeavraTask(WS_METHODS.weavraTaskList, {
-          environmentId,
-          projectId,
-          threadId,
-        }).pipe(Effect.provideService(EnvironmentSupervisor, supervisor), Effect.result);
-        expect(result._tag).toBe("Failure");
-        if (result._tag === "Failure") {
-          expect(result.failure).toMatchObject({ code: "INCOMPATIBLE_CAPABILITIES" });
-        }
-        expect(remote.requests).toEqual([]);
-      }).pipe(Effect.scoped),
-  );
-}
-
-it.effect("requires explicit controlled-analysis capability before sending analyze", () =>
-  Effect.gen(function* () {
-    const unsupported = yield* makeSession({ weavraTasks: true });
-    const unsupportedSupervisor = yield* setup(unsupported.session);
-    const denied = yield* requestWeavraTask(WS_METHODS.weavraTaskAnalyze, {
-      task: input,
-      commandId: CommandId.make("analysis-command"),
-      messageId: MessageId.make("analysis-message"),
-      text: "Analyze only.",
-      expectedRevision: 1,
-    }).pipe(Effect.provideService(EnvironmentSupervisor, unsupportedSupervisor), Effect.result);
-    expect(denied._tag).toBe("Failure");
-    expect(unsupported.requests).toEqual([]);
-
-    const supported = yield* makeSession();
-    const supportedSupervisor = yield* setup(supported.session);
-    const result = yield* requestWeavraTask(WS_METHODS.weavraTaskAnalyze, {
-      task: input,
-      commandId: CommandId.make("analysis-command"),
-      messageId: MessageId.make("analysis-message"),
-      text: "Analyze only.",
-      expectedRevision: 1,
-    }).pipe(Effect.provideService(EnvironmentSupervisor, supportedSupervisor));
-    expect(result.id).toBe(input.taskId);
-    expect(supported.requests).toHaveLength(1);
-  }).pipe(Effect.scoped),
-);
+import { makeEnvironmentWeavraTaskState } from "./weavraTask.ts";
+import { decodeTask, input, makeSession, setup, task, waitFor } from "./weavraTaskTestFixture.ts";
 
 it.effect("marks snapshot history stale until synchronized without sending mutations", () =>
   Effect.gen(function* () {
@@ -183,20 +118,5 @@ it.effect("rejects a changed duplicate revision without replacing the cached tas
     const rejected = yield* waitFor(state, (view) => view.errorCode === "REVISION_REGRESSION");
     expect(rejected.task).toEqual(current);
     expect(rejected.stale).toBe(true);
-  }).pipe(Effect.scoped),
-);
-
-it.effect("requires explicit recovery capability and sends no RPC to legacy environments", () =>
-  Effect.gen(function* () {
-    const remote = yield* makeSession({ weavraTasks: true });
-    const supervisor = yield* setup(remote.session);
-    const result = yield* requestWeavraTask(WS_METHODS.weavraTaskRecover, {
-      task: input,
-      expectedRevision: 1,
-    }).pipe(Effect.provideService(EnvironmentSupervisor, supervisor), Effect.result);
-    expect(result._tag).toBe("Failure");
-    if (result._tag === "Failure")
-      expect(result.failure).toMatchObject({ code: "INCOMPATIBLE_CAPABILITIES" });
-    expect(remote.requests).toEqual([]);
   }).pipe(Effect.scoped),
 );

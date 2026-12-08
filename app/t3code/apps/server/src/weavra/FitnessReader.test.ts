@@ -5,7 +5,7 @@ import { ProjectId, type WeavraFitnessHistory, type WeavraFitnessInput } from "@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { expect } from "vite-plus/test";
-import { writeFakeCli } from "../testUtils/fakeCli.ts";
+import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 import { readFitness } from "./FitnessReader.ts";
 
 const projectId = ProjectId.make("fitness-project");
@@ -166,8 +166,9 @@ it.effect(
       });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
-for (const mode of ["secret", "version", "oversized", "exit"])
-  it.effect(`rejects ${mode} output without leaking private diagnostics`, () =>
+it.effect.each(["secret", "version", "oversized", "exit"])(
+  "rejects %s output without leaking private diagnostics",
+  (mode) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "fitness-reader-" });
@@ -187,7 +188,7 @@ for (const mode of ["secret", "version", "oversized", "exit"])
       expect(NodeUtil.inspect(result)).not.toContain("PRIVATE_PROVIDER_ERROR");
       expect(NodeUtil.inspect(result)).not.toContain("SECRET_MUST_NOT_PASS");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
+);
 it.effect(
   "refuses execution verbs, path traversal and injected argv before launching a process",
   () =>

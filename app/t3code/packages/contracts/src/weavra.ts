@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { NonNegativeInt, ProjectId } from "./baseSchemas.ts";
+import { WeavraTaskReadInput } from "./weavraTask.ts";
 
 export const WEAVRA_MAX_REQUEST_BYTES = 4096;
 export const WEAVRA_MAX_RESPONSE_BYTES = 65536;
@@ -314,4 +315,7 @@ export const WeavraObservation = Schema.Struct({
   errorCode: Schema.NullOr(WeavraErrorCode),
 });
 export type WeavraObservation = typeof WeavraObservation.Type;
-export const WeavraObserveInput = Schema.Struct({ projectId: ProjectId });
+export const WeavraObserveInput = Schema.Struct({
+  projectId: ProjectId,
+  task: Schema.optionalKey(WeavraTaskReadInput),
+});

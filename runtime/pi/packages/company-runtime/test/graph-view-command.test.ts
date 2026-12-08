@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionCommandContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PiAgentExecutor } from "../src/agent-runner.ts";
 import type { Run } from "../src/contracts.ts";
@@ -39,9 +39,9 @@ function host() {
 			registerCommand: (name, command) => {
 				commands.set(name, command);
 			},
-			on: (name: string, handler: unknown) => {
+			on: ((name: string, handler: unknown) => {
 				hooks.set(name, handler as NonNullable<ReturnType<typeof hooks.get>>);
-			},
+			}) as unknown as ExtensionAPI["on"],
 		},
 		{ createModels: models },
 	);

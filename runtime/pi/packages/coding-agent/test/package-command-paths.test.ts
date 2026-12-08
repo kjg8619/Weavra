@@ -1,14 +1,16 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ModelsError } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../src/config.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
-import type { ResolvedPaths } from "../src/core/package-manager.ts";
+import { DefaultPackageManager, type ResolvedPaths } from "../src/core/package-manager.ts";
 import { InMemorySettingsStorage, SettingsManager } from "../src/core/settings-manager.ts";
 import { ProjectTrustStore } from "../src/core/trust-manager.ts";
 import { main } from "../src/main.ts";
 import { ConfigSelectorComponent } from "../src/modes/interactive/components/config-selector.ts";
+import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { handlePackageCommand } from "../src/package-manager-cli.ts";
 import * as childProcesses from "../src/utils/child-process.ts";
 import { allowNetwork } from "./test-network-env.ts";
@@ -85,51 +87,6 @@ describe("package commands", () => {
 		}
 		Object.defineProperty(process, "execPath", { value: originalExecPath, configurable: true });
 		rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	it.each([
-		["update"],
-		["update", "self"],
-		["update", "pi"],
-		["update", "weavra"],
-		["update", "all"],
-		["update", "managed"],
-		["update", "--self"],
-		["update", "--all"],
-		["update", "--self", "--force"],
-		["update", "--self", "--extensions"],
-		["update", "--extension", "--self"],
-	])("rejects product update route %j before settings, network, or installation", async (...args) => {
-		vi.stubEnv("PI_TELEMETRY", "1");
-		vi.stubEnv("PI_SKIP_VERSION_CHECK", "0");
-		vi.stubEnv("PI_MANAGED_INSTALL_ROOT", join(tempDir, "legacy-managed"));
-		vi.stubEnv("PI_INSTALLER_API_BASE", "https://example.invalid/installer");
-		const fetchMock = vi.fn(() => {
-			throw new Error("Network forbidden");
-		});
-		vi.stubGlobal("fetch", fetchMock);
-		const spawn = vi.spyOn(childProcesses, "spawnProcess").mockImplementation(() => {
-			throw new Error("Install forbidden");
-		});
-		const spawnSync = vi.spyOn(childProcesses, "spawnProcessSync").mockImplementation(() => {
-			throw new Error("Install forbidden");
-		});
-		const settings = vi.spyOn(SettingsManager, "create").mockImplementation(() => {
-			throw new Error("Home access forbidden");
-		});
-		vi.spyOn(console, "error").mockImplementation(() => {});
-
-		await main(args);
-		expect(process.exitCode).toBe(1);
-		process.exitCode = undefined;
-		expect(await handlePackageCommand(args)).toBe(true);
-		expect(process.exitCode).toBe(1);
-		expect(fetchMock).not.toHaveBeenCalled();
-		expect(spawn).not.toHaveBeenCalled();
-		expect(spawnSync).not.toHaveBeenCalled();
-		expect(settings).not.toHaveBeenCalled();
-		expect(existsSync(join(agentDir, "settings.json"))).toBe(false);
-		expect(existsSync(join(tempDir, "legacy-managed"))).toBe(false);
 	});
 
 	it("should persist global relative local package paths relative to settings.json", async () => {
@@ -313,6 +270,54 @@ describe("package commands", () => {
 		}
 	});
 
+	/** Install `npm:fake-package` at `installedVersion` with an npm whose registry reports `registryVersion`. */
+	function prepareStaleNpmPackage(installedVersion: string, registryVersion: string): void {
+		const installedPath = join(agentDir, "npm", "node_modules", "fake-package");
+		mkdirSync(installedPath, { recursive: true });
+		writeFileSync(
+			join(installedPath, "package.json"),
+			JSON.stringify({ name: "fake-package", version: installedVersion }),
+		);
+		// `npm view` reports the newer version, but `npm install` succeeds without changing anything.
+		const fakeNpmPath = join(tempDir, "fake-stale-npm.cjs");
+		writeFileSync(
+			fakeNpmPath,
+			`if (process.argv.includes("view")) console.log(${JSON.stringify(JSON.stringify(registryVersion))});`,
+		);
+		writeFileSync(
+			join(agentDir, "settings.json"),
+			JSON.stringify({ packages: ["npm:fake-package"], npmCommand: [originalExecPath, fakeNpmPath] }),
+		);
+	}
+
+	it("does not report packages as up to date when npm left an older version installed", async () => {
+		prepareStaleNpmPackage("1.2.0", "1.3.0");
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+		await expect(main(["update", "--extensions"])).resolves.toBeUndefined();
+
+		const progress = stdoutSpy.mock.calls.map(([chunk]) => String(chunk)).join("");
+		const stdout = logSpy.mock.calls.map(([message]) => String(message)).join("\n");
+		expect(progress).toContain("npm:fake-package is still 1.2.0 (registry reports 1.3.0)");
+		expect(stdout).toContain("No packages were updated, see the warnings above");
+		expect(stdout).not.toContain("up to date");
+	});
+
+	it("does not report packages as up to date in offline mode", async () => {
+		prepareStaleNpmPackage("1.2.0", "1.3.0");
+		// main() writes both variables in offline mode; stubbing them lets afterEach restore them.
+		vi.stubEnv("PI_OFFLINE", "1");
+		vi.stubEnv("PI_SKIP_VERSION_CHECK", "1");
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+		await expect(main(["update", "--extensions"])).resolves.toBeUndefined();
+
+		const stdout = logSpy.mock.calls.map(([message]) => String(message)).join("\n");
+		expect(stdout).toContain("Skipped package updates (offline mode)");
+		expect(stdout).not.toContain("up to date");
+	});
+
 	it("uses saved project trust during update", async () => {
 		mkdirSync(join(projectDir, ".pi"), { recursive: true });
 		const fakeNpmPath = join(tempDir, "fake-trusted-project-npm.cjs");
@@ -384,6 +389,88 @@ describe("package commands", () => {
 		expect(process.exitCode).toBeUndefined();
 	});
 
+	it("shows install subcommand help", async () => {
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		try {
+			await expect(main(["install", "--help"])).resolves.toBeUndefined();
+
+			const stdout = logSpy.mock.calls.map(([message]) => String(message)).join("\n");
+			expect(stdout).toContain("Usage:");
+			expect(stdout).toContain("weavra install <source> [-l]");
+			expect(errorSpy).not.toHaveBeenCalled();
+			expect(process.exitCode).toBeUndefined();
+		} finally {
+			logSpy.mockRestore();
+			errorSpy.mockRestore();
+		}
+	});
+
+	it("refreshes only model catalogs with update --models", async () => {
+		const refresh = vi.fn(async () => ({ aborted: false, errors: new Map<string, Error>() }));
+		const create = vi.spyOn(ModelRuntime, "create").mockResolvedValue({ refresh } as unknown as ModelRuntime);
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await expect(runPackageCommandDirectly(["update", "--models"])).resolves.toBeUndefined();
+
+		expect(create).toHaveBeenCalledWith({
+			authPath: join(agentDir, "auth.json"),
+			modelsPath: join(agentDir, "models.json"),
+			allowModelNetwork: false,
+			signal: expect.any(AbortSignal),
+		});
+		expect(refresh).toHaveBeenCalledWith({
+			allowNetwork: true,
+			force: true,
+			signal: expect.any(AbortSignal),
+		});
+		expect(logSpy.mock.calls.map(([message]) => String(message)).join("\n")).toContain("Model catalogs refreshed");
+		expect(errorSpy).not.toHaveBeenCalled();
+		expect(process.exitCode).toBeUndefined();
+	});
+
+	it("warns about a stale provider login during update --models and keeps the refresh successful", async () => {
+		const errors = new Map<string, Error>([
+			["radius", new ModelsError("oauth", "OAuth refresh failed for radius", { cause: new Error("invalid_grant") })],
+		]);
+		const refresh = vi.fn(async () => ({ aborted: false, errors }));
+		vi.spyOn(ModelRuntime, "create").mockResolvedValue({ refresh } as unknown as ModelRuntime);
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await expect(runPackageCommandDirectly(["update", "--models"])).resolves.toBeUndefined();
+
+		const warnings = warnSpy.mock.calls.map(([message]) => String(message)).join("\n");
+		expect(warnings).toContain("skipped model catalog for radius: OAuth refresh failed for radius: invalid_grant");
+		expect(warnings).toContain("weavra auth login radius");
+		expect(logSpy.mock.calls.map(([message]) => String(message)).join("\n")).toContain("Model catalogs refreshed");
+		expect(errorSpy).not.toHaveBeenCalled();
+		expect(process.exitCode).toBeUndefined();
+	});
+
+	it("fails update --models when a catalog refresh fails for a reason other than a stale login", async () => {
+		const errors = new Map<string, Error>([
+			["radius", new ModelsError("oauth", "OAuth refresh failed for radius")],
+			["openrouter", new Error("OpenRouter model list request failed: 500")],
+		]);
+		const refresh = vi.fn(async () => ({ aborted: false, errors }));
+		vi.spyOn(ModelRuntime, "create").mockResolvedValue({ refresh } as unknown as ModelRuntime);
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await expect(runPackageCommandDirectly(["update", "--models"])).resolves.toBeUndefined();
+
+		const stderr = errorSpy.mock.calls.map(([message]) => String(message)).join("\n");
+		expect(stderr).toContain(
+			"Could not refresh model catalogs: openrouter: OpenRouter model list request failed: 500",
+		);
+		expect(stderr).not.toContain("radius");
+		expect(process.exitCode).toBe(1);
+	});
+
 	it("rejects update --models combined with another update target", async () => {
 		const create = vi.spyOn(ModelRuntime, "create");
 		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -428,6 +515,67 @@ describe("package commands", () => {
 		expect(settingsManager.getProjectSettings().packages).toEqual([]);
 	});
 
+	it("toggles built-in extensions in config global mode", async () => {
+		const settingsManager = SettingsManager.fromStorage(new InMemorySettingsStorage(), { projectTrusted: true });
+		const resolvedPaths = await new DefaultPackageManager({
+			cwd: projectDir,
+			agentDir,
+			settingsManager,
+			builtinExtensions: ["llama.cpp", "mcp"],
+		}).resolve();
+		const selector = new ConfigSelectorComponent(
+			{ global: resolvedPaths, project: resolvedPaths },
+			settingsManager,
+			projectDir,
+			agentDir,
+			() => {},
+			() => {},
+			() => {},
+			24,
+			"global",
+		);
+
+		const list = selector.getResourceList();
+		initTheme("dark");
+		expect(list.render(80).join("\n")).toContain("Built-in");
+		expect(list.render(80).join("\n")).toContain("llama.cpp");
+		list.handleInput(" ");
+		expect(settingsManager.getGlobalSettings().extensions).toEqual(["-builtin:llama.cpp"]);
+		list.handleInput(" ");
+		expect(settingsManager.getGlobalSettings().extensions).toEqual(["+builtin:llama.cpp"]);
+	});
+
+	it("cycles project built-in extension overrides in config local mode", async () => {
+		const storage = new InMemorySettingsStorage();
+		storage.withLock("global", () => JSON.stringify({ extensions: ["-builtin:mcp"] }));
+		const settingsManager = SettingsManager.fromStorage(storage, { projectTrusted: true });
+		const resolvedPaths = await new DefaultPackageManager({
+			cwd: projectDir,
+			agentDir,
+			settingsManager,
+			builtinExtensions: ["mcp"],
+		}).resolve();
+		const selector = new ConfigSelectorComponent(
+			{ global: resolvedPaths, project: resolvedPaths },
+			settingsManager,
+			projectDir,
+			agentDir,
+			() => {},
+			() => {},
+			() => {},
+			24,
+			"project",
+		);
+
+		const list = selector.getResourceList();
+		list.handleInput(" ");
+		expect(settingsManager.getProjectSettings().extensions).toEqual(["+builtin:mcp"]);
+		list.handleInput(" ");
+		expect(settingsManager.getProjectSettings().extensions).toEqual(["-builtin:mcp"]);
+		list.handleInput(" ");
+		expect(settingsManager.getProjectSettings().extensions).toEqual([]);
+	});
+
 	it("shows a friendly error for unknown install options", async () => {
 		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -436,6 +584,7 @@ describe("package commands", () => {
 
 			const stderr = errorSpy.mock.calls.map(([message]) => String(message)).join("\n");
 			expect(stderr).toContain('Unknown option --unknown for "install".');
+			expect(stderr).toContain('Use "weavra --help" or "weavra install <source> [-l] [--approve|--no-approve]".');
 			expect(process.exitCode).toBe(1);
 		} finally {
 			errorSpy.mockRestore();
@@ -450,11 +599,58 @@ describe("package commands", () => {
 
 			const stderr = errorSpy.mock.calls.map(([message]) => String(message)).join("\n");
 			expect(stderr).toContain("Missing install source.");
+			expect(stderr).toContain("Usage: weavra install <source> [-l]");
 			expect(stderr).not.toContain("at ");
 			expect(process.exitCode).toBe(1);
 		} finally {
 			errorSpy.mockRestore();
 		}
+	});
+
+	it.each([
+		["update"],
+		["update", "self"],
+		["update", "pi"],
+		["update", "weavra"],
+		["update", "all"],
+		["update", "managed"],
+		["update", "--self"],
+		["update", "--all"],
+		["update", "--self", "--force"],
+		["update", "--self", "--extensions"],
+		["update", "--extension", "--self"],
+	])("rejects product update route %j before settings, network, or installation", async (...args) => {
+		vi.stubEnv("PI_TELEMETRY", "1");
+		vi.stubEnv("PI_SKIP_VERSION_CHECK", "0");
+		vi.stubEnv("PI_MANAGED_INSTALL_ROOT", join(tempDir, "legacy-managed"));
+		vi.stubEnv("PI_INSTALLER_API_BASE", "https://example.invalid/installer");
+		const fetchMock = vi.fn(() => {
+			throw new Error("Network forbidden");
+		});
+		vi.stubGlobal("fetch", fetchMock);
+		const spawn = vi.spyOn(childProcesses, "spawnProcess").mockImplementation(() => {
+			throw new Error("Install forbidden");
+		});
+		const spawnSync = vi.spyOn(childProcesses, "spawnProcessSync").mockImplementation(() => {
+			throw new Error("Install forbidden");
+		});
+		const settings = vi.spyOn(SettingsManager, "create").mockImplementation(() => {
+			throw new Error("Home access forbidden");
+		});
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await main(args);
+		expect(process.exitCode).toBe(1);
+		process.exitCode = undefined;
+		expect(await handlePackageCommand(args)).toBe(true);
+		expect(process.exitCode).toBe(1);
+		expect(errors).toHaveBeenCalledWith(expect.stringContaining("Update and rebuild the source checkout"));
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(spawn).not.toHaveBeenCalled();
+		expect(spawnSync).not.toHaveBeenCalled();
+		expect(settings).not.toHaveBeenCalled();
+		expect(existsSync(join(agentDir, "settings.json"))).toBe(false);
+		expect(existsSync(join(tempDir, "legacy-managed"))).toBe(false);
 	});
 
 	it("suggests the configured source when update input omits the npm prefix", async () => {

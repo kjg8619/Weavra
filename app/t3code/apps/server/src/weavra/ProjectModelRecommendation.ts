@@ -21,13 +21,8 @@ const PRESET_MODELS = {
 } as const;
 
 /**
- * Prefill from providers the App reports as installed and authenticated, restricted to the models
- * the Runtime catalog knows. Deterministic: candidates are ordered by Runtime provider id, then
- * instance id. Presets express product policy, not measured model performance.
- * A new draft defaults to Balanced, independently of the chat quality default.
- * If no named Balanced model is present, retain the provider's available default.
- * Missing Speed/Quality candidates stay unavailable rather than changing provider or consent.
- * No credential reads and no model calls.
+ * Uses the Runtime catalog intersected with ready App providers, without model calls.
+ * Drafts default to Balanced; absent Speed or Quality choices never switch providers.
  */
 export function recommendProjectModels(draft: Draft, providers: readonly ServerProvider[]) {
   const catalog = draft.modelAvailability?.providers ?? [];

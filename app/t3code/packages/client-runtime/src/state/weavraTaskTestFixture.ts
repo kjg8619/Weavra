@@ -26,16 +26,16 @@ import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import type { WeavraTaskViewState } from "./weavraTask.ts";
 
-export const environmentId = EnvironmentId.make("task-environment");
-export const projectId = ProjectId.make("task-project");
-export const threadId = ThreadId.make("task-thread");
+const environmentId = EnvironmentId.make("task-environment");
+const projectId = ProjectId.make("task-project");
+const threadId = ThreadId.make("task-thread");
 const taskId = WeavraTaskId.make("11111111-1111-4111-8111-111111111111");
 const executionId = "22222222-2222-4222-8222-222222222222";
 const digest = `sha256:${"a".repeat(64)}`;
 export const input: WeavraTaskObserveInput = { environmentId, projectId, threadId, taskId };
 const target = new PrimaryConnectionTarget({
   environmentId,
-  label: "Task fixture",
+  label: environmentId,
   httpBaseUrl: "http://localhost",
   wsBaseUrl: "ws://localhost",
 });
@@ -126,9 +126,9 @@ export interface ObservationSubscription {
 
 export const makeSession = Effect.fnUntraced(function* (
   capabilities: {
-    readonly weavraTasks?: boolean;
+    readonly weavraTaskObservation?: boolean;
     readonly weavraTaskAnalysis?: "codex-read-only-v1";
-  } = { weavraTasks: true, weavraTaskAnalysis: "codex-read-only-v1" },
+  } = { weavraTaskObservation: true, weavraTaskAnalysis: "codex-read-only-v1" },
 ) {
   const subscriptions = yield* Queue.unbounded<ObservationSubscription>();
   const requests: unknown[] = [];
@@ -163,6 +163,8 @@ export const makeSession = Effect.fnUntraced(function* (
     subscribeServerConfig: () => Stream.empty,
     ready: Effect.void,
     probe: Effect.void,
+    inboundFrames: Effect.succeed(0),
+    awaitingReply: Effect.succeed(false),
     closed: Effect.never,
   };
   return { session, subscriptions, requests };

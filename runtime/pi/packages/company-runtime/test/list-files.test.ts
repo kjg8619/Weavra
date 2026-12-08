@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createWorkerTools } from "../src/agent-tools.ts";
 import { parseRuntimeConfig } from "../src/config.ts";
@@ -227,13 +227,13 @@ describe("bounded Node filesystem discovery", () => {
 			},
 		});
 		const tool = worker.tools.find((item) => item.name === "runtime_list_files")!;
-		const result = await tool.execute("a", {}, undefined, undefined, {} as ExtensionContext);
+		const result = await tool.execute("a", {}, undefined, undefined, {} as ExtensionToolContext);
 		expect(result.content).toEqual([
 			{ type: "text", text: JSON.stringify({ files: ["src/a.ts"], truncated: false }) },
 		]);
 		expect(decisions[0]).toMatchObject({ risk: "R0", decision: "ALLOW", executionMode: "READ_ONLY" });
-		await expect(tool.execute("b", { path: "test" }, undefined, undefined, {} as ExtensionContext)).rejects.toThrow(
-			"DENY",
-		);
+		await expect(
+			tool.execute("b", { path: "test" }, undefined, undefined, {} as ExtensionToolContext),
+		).rejects.toThrow("DENY");
 	});
 });

@@ -13,7 +13,7 @@ launch Weavra and configure providers afterwards.
 Weavra has no configured public release distribution or automatic installer.
 Upstream T3 Code installers and `npx t3` are not Weavra installations.
 
-For local development, use Node 24 and a Weavra source checkout:
+For local development, use Node 26.13.1 with pnpm 12.14.0 and a Weavra source checkout:
 
 ```sh
 cd app/t3code

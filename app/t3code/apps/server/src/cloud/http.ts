@@ -1,137 +1,176 @@
 import {
   AuthRelayReadScope,
+  AuthRelayConfigureScope,
   AuthRelayWriteScope,
   EnvironmentCloudEndpointUnavailableError,
-  type EnvironmentCloudLinkStateResult,
-  type EnvironmentCloudRelayConfigResult,
   EnvironmentHttpApi,
+  EnvironmentHttpBadRequestError,
+  EnvironmentHttpConflictError,
+  EnvironmentHttpForbiddenError,
   EnvironmentHttpInternalServerError,
+  EnvironmentHttpUnauthorizedError,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
+import * as HttpEffect from "effect/http/HttpEffect";
+import { HttpServerResponse } from "effect/http";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
-import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { requireEnvironmentScope } from "../auth/http.ts";
-import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
-import { clearPersistedCloudLink } from "./CliState.ts";
-import {
-  CLOUD_LINKED_USER_ID,
-  PUBLISH_AGENT_ACTIVITY_SECRET,
-  RELAY_ISSUER_SECRET,
-  RELAY_URL_SECRET,
-} from "./config.ts";
-import { CLOUD_UNAVAILABLE_REASON } from "./publicConfig.ts";
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ManagedLimits from "../policy/managedLimits.ts";
+import * as CloudLink from "./CloudLink.ts";
+import * as ConnectReachability from "./ConnectReachability.ts";
+import type { RelayRequestError } from "./relayResponse.ts";
+import { traceRelayRequest } from "./traceRelayRequest.ts";
 
-const decoder = new TextDecoder();
-const encoder = new TextEncoder();
+const CLOUD_CREDENTIAL_RESPONSE_HEADERS = {
+  "cache-control": "no-store",
+  pragma: "no-cache",
+} as const;
 
-interface CloudHttpDependencies {
-  readonly secrets: ServerSecretStore.ServerSecretStore["Service"];
-  readonly endpointRuntime: ManagedEndpointRuntime.CloudManagedEndpointRuntime["Service"];
-}
+const appendCloudCredentialResponseHeaders = HttpEffect.appendPreResponseHandler(
+  (_request, response) =>
+    Effect.succeed(HttpServerResponse.setHeaders(response, CLOUD_CREDENTIAL_RESPONSE_HEADERS)),
+);
 
-const failEnvironmentCloudInternalError =
-  (message: string) =>
-  (cause: unknown): Effect.Effect<never, EnvironmentHttpInternalServerError> =>
-    Effect.logError(message, { cause }).pipe(
-      Effect.flatMap(() => Effect.fail(new EnvironmentHttpInternalServerError({ message }))),
-    );
-
-const readCloudLinkState = Effect.fn("environment.cloud.readLinkState")(function* (
-  dependencies: CloudHttpDependencies,
-) {
-  const [cloudUserId, relayUrl, relayIssuer, publishAgentActivity] = yield* Effect.all(
-    [
-      dependencies.secrets.get(CLOUD_LINKED_USER_ID),
-      dependencies.secrets.get(RELAY_URL_SECRET),
-      dependencies.secrets.get(RELAY_ISSUER_SECRET),
-      dependencies.secrets.get(PUBLISH_AGENT_ACTIVITY_SECRET),
-    ],
-    { concurrency: 4 },
+const internalServerError = (error: { readonly message: string }, cause: unknown) =>
+  Effect.logError(error.message, { cause }).pipe(
+    Effect.andThen(Effect.fail(new EnvironmentHttpInternalServerError({ message: error.message }))),
   );
-  return {
-    // Saved metadata is not evidence of an active hosted connection. In particular,
-    // a persisted connector credential must never imply a running tunnel.
-    linked: Option.isSome(cloudUserId),
-    cloudUserId: Option.isSome(cloudUserId) ? decoder.decode(cloudUserId.value) : null,
-    relayUrl: Option.isSome(relayUrl) ? decoder.decode(relayUrl.value) : null,
-    relayIssuer: Option.isSome(relayIssuer) ? decoder.decode(relayIssuer.value) : null,
-    managedTunnelActive: false,
-    publishAgentActivity: Option.isSome(publishAgentActivity)
-      ? decoder.decode(publishAgentActivity.value) === "true"
-      : false,
-  } satisfies EnvironmentCloudLinkStateResult;
-});
 
-const cloudLinkStateHandler = Effect.fn("environment.cloud.linkState")(
-  function* (dependencies: CloudHttpDependencies) {
-    yield* requireEnvironmentScope(AuthRelayReadScope);
-    return yield* readCloudLinkState(dependencies);
-  },
-  Effect.catchIf(
-    ServerSecretStore.isSecretStoreError,
-    failEnvironmentCloudInternalError("Could not read environment relay configuration."),
-  ),
-);
+const relayFailure = (error: RelayRequestError) => {
+  const message = error.message;
+  switch (error.rejection) {
+    case "unauthorized":
+      return Effect.fail(new EnvironmentHttpUnauthorizedError({ message }));
+    case "forbidden":
+      return Effect.fail(new EnvironmentHttpForbiddenError({ message }));
+    case "rejected":
+      return Effect.fail(new EnvironmentHttpBadRequestError({ message }));
+    case "unavailable":
+      return Effect.fail(new EnvironmentHttpInternalServerError({ message }));
+  }
+};
 
-const cloudUnlinkHandler = Effect.fn("environment.cloud.unlink")(
-  function* (dependencies: CloudHttpDependencies) {
-    yield* requireEnvironmentScope(AuthRelayWriteScope);
-    const endpointRuntimeStatus = yield* dependencies.endpointRuntime.applyConfig(null);
-    yield* clearPersistedCloudLink;
-    return { ok: true, endpointRuntimeStatus } satisfies EnvironmentCloudRelayConfigResult;
-  },
-  Effect.catchIf(
-    ServerSecretStore.isSecretStoreError,
-    failEnvironmentCloudInternalError("Could not remove environment relay configuration."),
-  ),
-);
+const badRequest = (error: { readonly message: string }) =>
+  Effect.fail(new EnvironmentHttpBadRequestError({ message: error.message }));
+const unauthorized = (error: { readonly message: string }) =>
+  Effect.fail(new EnvironmentHttpUnauthorizedError({ message: error.message }));
+const conflict = (error: { readonly message: string }) =>
+  Effect.fail(new EnvironmentHttpConflictError({ message: error.message }));
 
-const cloudPreferencesHandler = Effect.fn("environment.cloud.preferences")(
-  function* (
-    dependencies: CloudHttpDependencies,
-    payload: { readonly publishAgentActivity: boolean },
-  ) {
-    yield* requireEnvironmentScope(AuthRelayWriteScope);
-    yield* dependencies.secrets.set(
-      PUBLISH_AGENT_ACTIVITY_SECRET,
-      encoder.encode(String(payload.publishAgentActivity)),
-    );
-    return yield* readCloudLinkState(dependencies);
-  },
-  Effect.catchIf(
-    ServerSecretStore.isSecretStoreError,
-    failEnvironmentCloudInternalError("Could not persist environment cloud preferences."),
-  ),
-);
+const connectErrorCases = {
+  CloudLinkRelayConfigInvalidError: badRequest,
+  CloudLinkOriginInvalidError: badRequest,
+  CloudLinkNotLinkedError: badRequest,
+  CloudLinkAccountMismatchError: conflict,
+  CloudLinkAuthorizationMissingError: unauthorized,
+  CloudLinkProofRejectedError: unauthorized,
+  CloudLinkProofReplayedError: conflict,
+  CloudLinkTunnelSupersededError: conflict,
+  ManagedPolicyRefusedError: (error: ManagedLimits.ManagedPolicyRefusedError) =>
+    Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),
+  CloudLinkInternalError: (error: CloudLink.CloudLinkInternalError) =>
+    internalServerError(error, error.cause),
+  RelayRequestError: relayFailure,
+} as const;
 
-const unavailable = Effect.fail(
-  new EnvironmentCloudEndpointUnavailableError({
-    message: CLOUD_UNAVAILABLE_REASON,
-    endpointRuntimeStatus: { status: "disabled" },
-  }),
-);
-const unavailableRelayWrite = requireEnvironmentScope(AuthRelayWriteScope).pipe(
-  Effect.andThen(unavailable),
-);
+type ConnectFailure =
+  | Exclude<CloudLink.CloudLinkError, CloudLink.CloudLinkEndpointUnavailableError>
+  | EnvironmentAuth.ServerAuthInternalError
+  | ManagedLimits.ManagedPolicyRefusedError
+  | RelayRequestError;
 
-export const connectHttpApiLayer = HttpApiBuilder.group(
+const toHttpError = <A, R>(effect: Effect.Effect<A, ConnectFailure, R>) =>
+  effect.pipe(
+    Effect.catchTags(connectErrorCases),
+    Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+      internalServerError(error, error),
+    ),
+  );
+
+const toHttpErrorOrUnavailable = <A, R>(
+  effect: Effect.Effect<A, ConnectFailure | CloudLink.CloudLinkEndpointUnavailableError, R>,
+) =>
+  effect.pipe(
+    Effect.catchTags({
+      ...connectErrorCases,
+      CloudLinkEndpointUnavailableError: (error) =>
+        Effect.fail(
+          new EnvironmentCloudEndpointUnavailableError({
+            message: error.message,
+            endpointRuntimeStatus: error.endpointRuntimeStatus,
+          }),
+        ),
+    }),
+    Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+      internalServerError(error, error),
+    ),
+  );
+
+export const layer = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "connect",
   Effect.fnUntraced(function* (handlers) {
-    const dependencies: CloudHttpDependencies = {
-      secrets: yield* ServerSecretStore.ServerSecretStore,
-      endpointRuntime: yield* ManagedEndpointRuntime.CloudManagedEndpointRuntime,
-    };
+    const cloudLink = yield* CloudLink.CloudLink;
+    const reachability = yield* ConnectReachability.ConnectReachability;
     return handlers
-      .handle("linkProof", () => unavailableRelayWrite)
-      .handle("relayConfig", () => unavailableRelayWrite)
-      .handle("linkState", () => cloudLinkStateHandler(dependencies))
-      .handle("unlink", () => cloudUnlinkHandler(dependencies))
-      .handle("preferences", ({ payload }) => cloudPreferencesHandler(dependencies, payload))
-      .handle("health", () => unavailable)
-      .handle("mintCredential", () => unavailable)
-      .handle("t3MintCredential", () => unavailable);
+      .handle("linkProof", ({ payload }) =>
+        Effect.gen(function* () {
+          yield* requireEnvironmentScope(AuthRelayConfigureScope);
+          const proof = yield* toHttpError(cloudLink.linkProof(payload));
+          yield* appendCloudCredentialResponseHeaders;
+          return proof;
+        }),
+      )
+      .handle("relayConfig", ({ payload }) =>
+        Effect.gen(function* () {
+          yield* requireEnvironmentScope(AuthRelayConfigureScope);
+          return yield* toHttpErrorOrUnavailable(cloudLink.applyRelayConfig(payload));
+        }),
+      )
+      .handle("linkState", () =>
+        Effect.gen(function* () {
+          const principal = yield* requireEnvironmentScope(AuthRelayReadScope);
+          const state = yield* toHttpError(cloudLink.linkState());
+          // Linking also writes relay preferences, so configure alone cannot finish it.
+          const linkableHere =
+            principal.scopes.has(AuthRelayConfigureScope) &&
+            principal.scopes.has(AuthRelayWriteScope);
+          return { ...state, linkableHere };
+        }),
+      )
+      .handle("checkReachability", () =>
+        requireEnvironmentScope(AuthRelayReadScope).pipe(Effect.andThen(reachability.check)),
+      )
+      .handle("unlink", () =>
+        requireEnvironmentScope(AuthRelayWriteScope).pipe(
+          Effect.andThen(toHttpError(cloudLink.unlink())),
+        ),
+      )
+      .handle("preferences", ({ payload }) =>
+        requireEnvironmentScope(AuthRelayWriteScope).pipe(
+          Effect.andThen(toHttpError(cloudLink.updatePreferences(payload))),
+        ),
+      )
+      .handle("liveActivityPreference", ({ payload }) =>
+        requireEnvironmentScope(AuthRelayWriteScope).pipe(
+          Effect.andThen(
+            toHttpError(cloudLink.updateLiveActivityPreference(payload.liveActivitiesEnabled)),
+          ),
+        ),
+      )
+      .handle("health", ({ payload }) =>
+        toHttpError(cloudLink.answerHealthRequest(payload)).pipe(
+          Effect.tap(() => appendCloudCredentialResponseHeaders),
+        ),
+      )
+      .handle("t3MintCredential", ({ payload }) =>
+        traceRelayRequest(
+          toHttpError(cloudLink.mintCredential(payload)).pipe(
+            Effect.tap(() => appendCloudCredentialResponseHeaders),
+          ),
+        ),
+      );
   }),
 );

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Context, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PiAgentExecutor } from "../../../company-runtime/src/agent-runner.ts";
 import { parseRuntimeConfig, type RuntimeConfig } from "../../../company-runtime/src/config.ts";
@@ -600,9 +601,9 @@ describe("S6 lifecycle cleanup ordering", () => {
 					registerCommand: (name, command) => {
 						commands.set(name, command);
 					},
-					on: (name: string, handler: unknown) => {
+					on: ((name: string, handler: unknown) => {
 						hooks.set(name, handler as () => Promise<unknown>);
-					},
+					}) as unknown as ExtensionAPI["on"],
 				},
 				{ agentDir, createModels: async () => harness.session.modelRuntime },
 			);

@@ -22,7 +22,7 @@ import {
   type WeavraPlannerStatus,
 } from "@t3tools/contracts";
 import { plannerRequestDigest } from "@t3tools/client-runtime/state/weavraControl";
-import { AsyncResult } from "effect/unstable/reactivity";
+import { AsyncResult } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { reactHookHarness as hooks } from "../../test/reactHookHarness";
 import { visitElements } from "../../test/reactElementTree";
@@ -1444,7 +1444,7 @@ describe("COMPLEX contract v2 (parallel waves) projection", () => {
       "공식 실행 결과: 차단됨",
       "Runtime이 보고한 현재 병렬 작업 묶음: 없음",
       "실패: OWNERSHIP_CONFLICT",
-      "실패: RUN_STOPPED — 다른 작업이 실패했거나 실행이 중단되어 멈췄어요",
+      "실패: RUN_STOPPED · 다른 작업이 실패했거나 실행이 중단되어 멈췄어요",
     ]) {
       expect(shown).toContain(expected);
     }
@@ -1871,7 +1871,7 @@ describe("V0.8B Planner draft", () => {
     enterPlannerRequest();
     update({ planner: plannerReady });
     const card = words(control(render(), "계획 담당 제안"));
-    expect(card).toContain("계획 담당 제안 — 검토 전");
+    expect(card).toContain("계획 담당 제안 · 검토 전");
     expect(card).toContain(
       "2 개 작업 · models.intents.plan → reasoning → commandcode/deepseek/deepseek-v4.1-flash · 2 / 3회 모델 호출 · 보고된 토큰 3400",
     );
@@ -2044,7 +2044,7 @@ describe("V0.8B Planner draft", () => {
       const shown = words(control(render(), "계획 담당 실패"));
       expect(shown).toMatch(
         new RegExp(
-          `^계획 담당 실패: ${failureCode} — .+ 초안을 만들지 못했어요\\. 준비되면 다시 요청해 주세요\\.$`,
+          `^계획 담당 실패: ${failureCode} · .+ 초안을 만들지 못했어요\\. 준비되면 다시 요청해 주세요\\.$`,
         ),
       );
       explanations.add(shown.replace(failureCode, ""));

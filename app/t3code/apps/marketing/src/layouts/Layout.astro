@@ -1,27 +1,33 @@
 ---
 import { Image } from "astro:assets";
 import appIcon from "../assets/icon.webp";
-import dmSansLatinUrl from "../assets/fonts/dm-sans-latin.woff2?url";
-import "../styles/fonts.css";
+import "@fontsource-variable/inter";
 import { GITHUB_REPOSITORY_URL } from "../lib/site";
+import { messagesFor } from "../i18n";
+import { DEFAULT_LOCALE, type Locale } from "../i18n/locales";
 
 interface Props {
   title?: string;
   description?: string;
   pageClass?: string;
+  noindex?: boolean;
+  locale?: Locale;
 }
 
 const {
   title = "Weavra",
   description = "Weavra. An open-source workspace for coding agents, in development.",
   pageClass,
+  noindex = false,
+  locale = DEFAULT_LOCALE,
 } = Astro.props;
 ---
 
-<html lang="en">
+<html lang={locale}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    {noindex && <meta name="robots" content="noindex" />}
     <meta name="description" content={description} />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Weavra" />
@@ -30,13 +36,6 @@ const {
     <meta name="twitter:card" content="summary" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
-    <link
-      rel="preload"
-      href={dmSansLatinUrl}
-      as="font"
-      type="font/woff2"
-      crossorigin="anonymous"
-    />
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="icon" type="image/png" href="/favicon-32x32.png" sizes="32x32" />
     <link rel="icon" type="image/png" href="/favicon-16x16.png" sizes="16x16" />
@@ -52,6 +51,7 @@ const {
           </a>
           <div class="nav-right">
             <a class="nav-link" href="/download">Get started</a>
+            <a class="nav-link" href="/docs">{messagesFor(locale).layout.docs}</a>
             <a
               class="nav-stars"
               href={GITHUB_REPOSITORY_URL}
@@ -128,7 +128,7 @@ const {
     --accent-dim: oklch(0.68 0.17 var(--accent-h) / 0.15);
     --ok: oklch(0.72 0.16 150);
     --warn: oklch(0.76 0.15 75);
-    --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    --font-sans: "Inter Variable", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
     --radius: 12px;
     --radius-sm: 8px;

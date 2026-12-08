@@ -5,7 +5,7 @@ import {
   type WeavraFitnessResponse,
   WeavraFitnessError,
 } from "@t3tools/contracts";
-import { HostProcessEnvironment } from "@t3tools/shared/hostProcess";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -18,8 +18,8 @@ import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/unstable/process";
-import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { subscribeBeforeSnapshotWithoutMutex } from "../utils/subscribeBeforeSnapshot.ts";
 import { BridgeFailure, observeBridge } from "./BridgeTransport.ts";
 import { readFitness } from "./FitnessReader.ts";
@@ -27,7 +27,13 @@ import { readFitness } from "./FitnessReader.ts";
 export class RuntimeObserver extends Context.Service<
   RuntimeObserver,
   {
-    readonly observe: (projectId: ProjectId) => Stream.Stream<WeavraObservation>;
+    readonly observe: (
+      projectId: ProjectId,
+      taskCheckout?: {
+        readonly key: string;
+        readonly resolve: Effect.Effect<string, BridgeFailure>;
+      },
+    ) => Stream.Stream<WeavraObservation>;
     readonly fitness: (
       input: WeavraFitnessInput,
     ) => Effect.Effect<WeavraFitnessResponse, WeavraFitnessError>;
@@ -51,11 +57,11 @@ interface ObservationEntry {
 
 /** @public Service construction follows the environment-owned Effect service API. */
 export const make = Effect.fn("weavra.runtimeObserver.make")(function* () {
-  const query = yield* ProjectionSnapshotQuery;
+  const query = yield* ProjectStoreV2;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const environment = yield* HostProcessEnvironment;
+  const environment = yield* HostProcess.Environment;
   const serviceScope = yield* Scope.Scope;
   const mutex = yield* Semaphore.make(1);
   const entries = new Map<string, ObservationEntry>();
@@ -76,7 +82,7 @@ export const make = Effect.fn("weavra.runtimeObserver.make")(function* () {
   }
   const projectRoot = Effect.fn("weavra.projectRoot")(function* (projectId: ProjectId) {
     const project = yield* query
-      .getProjectShellById(projectId)
+      .getShell(projectId)
       .pipe(Effect.mapError(() => new BridgeFailure({ code: "PROJECT_UNAVAILABLE" })));
     if (Option.isNone(project)) return yield* new BridgeFailure({ code: "PROJECT_UNAVAILABLE" });
     return yield* fs
@@ -84,15 +90,14 @@ export const make = Effect.fn("weavra.runtimeObserver.make")(function* () {
       .pipe(Effect.mapError(() => new BridgeFailure({ code: "PROJECT_UNAVAILABLE" })));
   });
   const run = Effect.fn("weavra.observeProject")(function* (
-    projectId: ProjectId,
+    resolve: Effect.Effect<string, BridgeFailure>,
     root: string,
     entry: ObservationEntry,
   ) {
-    const publish = (update: Partial<WeavraObservation>) =>
-      Effect.gen(function* () {
-        entry.latest = { ...entry.latest, ...update };
-        yield* PubSub.publish(entry.changes, entry.latest);
-      });
+    const publish = Effect.fn("weavra.publish")(function* (update: Partial<WeavraObservation>) {
+      entry.latest = { ...entry.latest, ...update };
+      yield* PubSub.publish(entry.changes, entry.latest);
+    });
     if (!executable) {
       yield* publish({ status: "NOT_INSTALLED", errorCode: "NOT_INSTALLED" });
       return;
@@ -115,7 +120,7 @@ export const make = Effect.fn("weavra.runtimeObserver.make")(function* () {
       yield* publish({ status: "CONFIG_INVALID", errorCode: "INVALID_EXECUTABLE" });
       return;
     }
-    const validateProject = projectRoot(projectId).pipe(
+    const validateProject = resolve.pipe(
       Effect.flatMap((currentRoot) =>
         currentRoot === root
           ? Effect.void
@@ -162,7 +167,7 @@ export const make = Effect.fn("weavra.runtimeObserver.make")(function* () {
   });
   const acquire = Effect.fn("weavra.acquireObservation")(function* (
     key: string,
-    projectId: ProjectId,
+    resolve: Effect.Effect<string, BridgeFailure>,
     root: string,
   ) {
     return yield* mutex.withPermits(1)(
@@ -177,7 +182,7 @@ export const make = Effect.fn("weavra.runtimeObserver.make")(function* () {
             changes: yield* PubSub.sliding<WeavraObservation>(8),
           };
           entries.set(key, entry);
-          yield* run(projectId, root, entry).pipe(Effect.forkIn(scope));
+          yield* run(resolve, root, entry).pipe(Effect.forkIn(scope));
         }
         entry.count++;
         return entry;
@@ -185,39 +190,39 @@ export const make = Effect.fn("weavra.runtimeObserver.make")(function* () {
     );
   });
   return RuntimeObserver.of({
-    fitness: (input) =>
-      Effect.gen(function* () {
-        if (!executable || !path.isAbsolute(executable) || /[\r\n\0]/.test(executable))
-          return yield* new WeavraFitnessError({ code: "UNAVAILABLE" });
-        const root = yield* projectRoot(input.projectId).pipe(
-          Effect.mapError(() => new WeavraFitnessError({ code: "UNAVAILABLE" })),
-        );
-        const result = yield* readFitness(executable, root, childEnv, input).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.timeoutOrElse({
-            duration: Duration.seconds(20),
-            orElse: () => Effect.fail(new WeavraFitnessError({ code: "UNAVAILABLE" })),
-          }),
-          Effect.scoped,
-        );
-        const after = yield* projectRoot(input.projectId).pipe(
-          Effect.mapError(() => new WeavraFitnessError({ code: "PROJECT_CHANGED" })),
-        );
-        if (after !== root) return yield* new WeavraFitnessError({ code: "PROJECT_CHANGED" });
-        return result;
-      }),
-    observe: (projectId) =>
+    fitness: Effect.fn("RuntimeObserver.fitness")(function* (input) {
+      if (!executable || !path.isAbsolute(executable) || /[\r\n\0]/.test(executable))
+        return yield* new WeavraFitnessError({ code: "UNAVAILABLE" });
+      const root = yield* projectRoot(input.projectId).pipe(
+        Effect.mapError(() => new WeavraFitnessError({ code: "UNAVAILABLE" })),
+      );
+      const result = yield* readFitness(executable, root, childEnv, input).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.timeoutOrElse({
+          duration: Duration.seconds(20),
+          orElse: () => Effect.fail(new WeavraFitnessError({ code: "UNAVAILABLE" })),
+        }),
+        Effect.scoped,
+      );
+      const after = yield* projectRoot(input.projectId).pipe(
+        Effect.mapError(() => new WeavraFitnessError({ code: "PROJECT_CHANGED" })),
+      );
+      if (after !== root) return yield* new WeavraFitnessError({ code: "PROJECT_CHANGED" });
+      return result;
+    }),
+    observe: (projectId, taskCheckout) =>
       Stream.unwrap(
         Effect.gen(function* () {
-          const root = yield* projectRoot(projectId).pipe(Effect.option);
+          const resolve = taskCheckout?.resolve ?? projectRoot(projectId);
+          const root = yield* resolve.pipe(Effect.option);
           if (Option.isNone(root))
             return Stream.make({
               ...initial,
               status: "ERROR",
               errorCode: "PROJECT_UNAVAILABLE",
             } satisfies WeavraObservation);
-          const key = `${projectId.length}:${projectId}${root.value}`;
-          const entry = yield* Effect.acquireRelease(acquire(key, projectId, root.value), (owned) =>
+          const key = `${projectId.length}:${projectId}${root.value.length}:${root.value}${taskCheckout?.key ?? ""}`;
+          const entry = yield* Effect.acquireRelease(acquire(key, resolve, root.value), (owned) =>
             mutex.withPermits(1)(
               Effect.gen(function* () {
                 owned.count--;

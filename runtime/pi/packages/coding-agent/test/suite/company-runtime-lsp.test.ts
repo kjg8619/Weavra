@@ -2,7 +2,14 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Context, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+	type JsonObject,
+} from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PiAgentExecutor } from "../../../company-runtime/src/agent-runner.ts";
 import { trustedReviewEvidenceRefs } from "../../../company-runtime/src/agent-tools.ts";
@@ -25,7 +32,7 @@ function input(context: Context): AgentExecutionRequest {
 		getMessageText(context.messages.find((message) => message.role === "user")),
 	) as AgentExecutionRequest;
 }
-function tool(name: string, args: Record<string, unknown>) {
+function tool(name: string, args: JsonObject) {
 	return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 }
 function submit(context: Context) {
@@ -236,9 +243,11 @@ describe("V0.3B actual SDK/faux + real stdio server + unchanged process checks",
 			config.runtime.workflow = workflow;
 			const inspect = (context: Context) => {
 				expect(input(context).executionMode).toBe("READ_ONLY");
-				expect(context.systemPrompt).toContain("Execution contract: READ_ONLY");
+				expect(getCurrentSystemPrompt(context.messages)).toContain("Execution contract: READ_ONLY");
 				expect(
-					context.tools?.some((item) => ["runtime_write", "runtime_edit", "runtime_delete"].includes(item.name)),
+					getCurrentTools(context.messages).some((item) =>
+						["runtime_write", "runtime_edit", "runtime_delete"].includes(item.name),
+					),
 				).toBe(false);
 				return tool("runtime_read", { path: "src/app.ts" });
 			};
@@ -388,9 +397,13 @@ describe("V0.3B actual SDK/faux + real stdio server + unchanged process checks",
 			harness.setResponses([
 				(context) => {
 					expect(
-						context.tools?.filter((item) => item.name.startsWith("runtime_lsp_")).map((item) => item.name),
+						getCurrentTools(context.messages)
+							.filter((item) => item.name.startsWith("runtime_lsp_"))
+							.map((item) => item.name),
 					).toHaveLength(4);
-					expect(context.tools?.some((item) => /rename|codeAction|formatting/.test(item.name))).toBe(false);
+					expect(
+						getCurrentTools(context.messages).some((item) => /rename|codeAction|formatting/.test(item.name)),
+					).toBe(false);
 					return tool("runtime_lsp_symbols", { path });
 				},
 				tool("runtime_read", { path, anchors: true }),
@@ -411,7 +424,7 @@ describe("V0.3B actual SDK/faux + real stdio server + unchanged process checks",
 								const request = input(context);
 								if (request.role !== "Reviewer") throw new Error("Expected Reviewer");
 								expect(
-									context.tools?.some((item) =>
+									getCurrentTools(context.messages).some((item) =>
 										["runtime_write", "runtime_edit", "runtime_delete"].includes(item.name),
 									),
 								).toBe(false);
@@ -491,7 +504,9 @@ describe("V0.3B actual SDK/faux + real stdio server + unchanged process checks",
 	it("QUICK/R0 uses LSP read tools without gaining mutation or Reviewer authority", async () => {
 		harness.setResponses([
 			(context) => {
-				expect(context.tools?.some((item) => ["runtime_edit", "runtime_write"].includes(item.name))).toBe(false);
+				expect(
+					getCurrentTools(context.messages).some((item) => ["runtime_edit", "runtime_write"].includes(item.name)),
+				).toBe(false);
 				return tool("runtime_lsp_symbols", { path: "src/app.ts" });
 			},
 			submit,
@@ -586,7 +601,9 @@ describe("V0.3B actual SDK/faux + real stdio server + unchanged process checks",
 	it("R3 retains one-use approval and Reviewer read-only tools with LSP enabled", async () => {
 		harness.setResponses([
 			(context) => {
-				expect(context.tools?.some((item) => ["runtime_write", "runtime_edit"].includes(item.name))).toBe(false);
+				expect(
+					getCurrentTools(context.messages).some((item) => ["runtime_write", "runtime_edit"].includes(item.name)),
+				).toBe(false);
 				return tool("runtime_lsp_symbols", { path: "src/app.ts" });
 			},
 			tool("runtime_delete", { path: "src/app.ts" }),
@@ -596,7 +613,9 @@ describe("V0.3B actual SDK/faux + real stdio server + unchanged process checks",
 				if (request.role !== "Reviewer") throw new Error("Expected Reviewer");
 				expect(request.verification.lspEvidence?.[0].status).toBe("UNAVAILABLE");
 				expect(
-					context.tools?.some((item) => ["runtime_write", "runtime_edit", "runtime_delete"].includes(item.name)),
+					getCurrentTools(context.messages).some((item) =>
+						["runtime_write", "runtime_edit", "runtime_delete"].includes(item.name),
+					),
 				).toBe(false);
 				return submit(context);
 			},

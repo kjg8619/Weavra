@@ -1,7 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Context, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+} from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PiAgentExecutor } from "../../../company-runtime/src/agent-runner.ts";
 import { parseRuntimeConfig, type RuntimeConfig } from "../../../company-runtime/src/config.ts";
@@ -87,7 +94,7 @@ function review(verdict: Review["result"] = "PASS") {
 		if (request.role !== "Reviewer") throw new Error("Independent review required");
 		expect(request.verification.changedFiles).toEqual([target]);
 		expect(request.verification.reviewContext?.diff).toContain("obsolete source");
-		expect(context.tools?.map((tool) => tool.name)).toEqual([
+		expect(getCurrentTools(context.messages).map((tool) => tool.name)).toEqual([
 			"runtime_read",
 			"runtime_search",
 			"runtime_list_files",
@@ -263,16 +270,22 @@ describe("S5C human-approved single-file deletion", () => {
 			harness.setResponses([
 				(context) => {
 					expect(input(context)).toMatchObject({ role: "Developer", risk: "R3", targetPath: target });
-					expect(context.systemPrompt).toContain(
+					expect(getCurrentSystemPrompt(context.messages)).toContain(
 						"You have no authority to approve actions, bypass approval, or control the workflow.",
 					);
-					expect(context.systemPrompt).toContain(
+					expect(getCurrentSystemPrompt(context.messages)).toContain(
 						"calling runtime_delete requests explicit human approval through the Runtime",
 					);
-					expect(context.systemPrompt).toContain("Do not claim approval was granted before the tool confirms it.");
-					expect(context.systemPrompt).not.toContain("approval, or workflow control is available");
-					expect(context.systemPrompt).not.toContain("No approval-request or destructive tools are available");
-					expect(context.tools?.map((tool) => tool.name)).toEqual([
+					expect(getCurrentSystemPrompt(context.messages)).toContain(
+						"Do not claim approval was granted before the tool confirms it.",
+					);
+					expect(getCurrentSystemPrompt(context.messages)).not.toContain(
+						"approval, or workflow control is available",
+					);
+					expect(getCurrentSystemPrompt(context.messages)).not.toContain(
+						"No approval-request or destructive tools are available",
+					);
+					expect(getCurrentTools(context.messages).map((tool) => tool.name)).toEqual([
 						"runtime_read",
 						"runtime_search",
 						"runtime_list_files",
@@ -280,9 +293,9 @@ describe("S5C human-approved single-file deletion", () => {
 						"submit_handoff",
 						"runtime_delete",
 					]);
-					expect(context.tools?.find((tool) => tool.name === "runtime_delete")?.description).toContain(
-						"Calling this tool requests explicit human approval",
-					);
+					expect(
+						getCurrentTools(context.messages).find((tool) => tool.name === "runtime_delete")?.description,
+					).toContain("Calling this tool requests explicit human approval");
 					expect(requests).toEqual([]);
 					expect(state().runs[0].approvals ?? []).toEqual([]);
 					expect(existsSync(join(cwd, target))).toBe(true);
@@ -301,8 +314,8 @@ describe("S5C human-approved single-file deletion", () => {
 					return handoff(context);
 				},
 				(context) => {
-					expect(context.systemPrompt).toContain("This STANDARD/R3 Reviewer is read-only");
-					expect(context.systemPrompt).not.toContain("calling runtime_delete requests");
+					expect(getCurrentSystemPrompt(context.messages)).toContain("This STANDARD/R3 Reviewer is read-only");
+					expect(getCurrentSystemPrompt(context.messages)).not.toContain("calling runtime_delete requests");
 					return review()(context);
 				},
 			]);
@@ -348,10 +361,16 @@ describe("S5C human-approved single-file deletion", () => {
 			let inspected = false;
 			harness.setResponses([
 				(context) => {
-					expect(context.systemPrompt).toContain("No approval-request or destructive tools are available to you.");
-					expect(context.systemPrompt).not.toContain("calling runtime_delete requests");
-					expect(context.tools?.map((tool) => tool.name)).not.toContain("runtime_delete");
-					expect(context.tools?.map((tool) => tool.name).some((name) => /approv|consent/.test(name))).toBe(false);
+					expect(getCurrentSystemPrompt(context.messages)).toContain(
+						"No approval-request or destructive tools are available to you.",
+					);
+					expect(getCurrentSystemPrompt(context.messages)).not.toContain("calling runtime_delete requests");
+					expect(getCurrentTools(context.messages).map((tool) => tool.name)).not.toContain("runtime_delete");
+					expect(
+						getCurrentTools(context.messages)
+							.map((tool) => tool.name)
+							.some((name) => /approv|consent/.test(name)),
+					).toBe(false);
 					inspected = true;
 					return remove();
 				},
@@ -661,9 +680,9 @@ describe("S5C human-approved single-file deletion", () => {
 				registerCommand: (name, command) => {
 					commands.set(name, command);
 				},
-				on: (name: string, handler: unknown) => {
+				on: ((name: string, handler: unknown) => {
 					hooks.set(name, handler as () => Promise<unknown>);
-				},
+				}) as unknown as ExtensionAPI["on"],
 			},
 			{ agentDir, createModels: async () => harness.session.modelRuntime },
 		);
@@ -710,7 +729,7 @@ describe("S5C human-approved single-file deletion", () => {
 				registerCommand: (name, command) => {
 					commands.set(name, command);
 				},
-				on: (_name: string, _handler: unknown) => {},
+				on: ((_name: string, _handler: unknown) => {}) as unknown as ExtensionAPI["on"],
 			},
 			{ agentDir, createModels: async () => harness.session.modelRuntime },
 		);

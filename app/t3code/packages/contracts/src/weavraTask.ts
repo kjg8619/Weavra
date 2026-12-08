@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { CommandId, IsoDateTime } from "./baseSchemas.ts";
 
 // Intentionally mirrored by Runtime contracts.ts. These are data contracts, not capabilities.
-export const WEAVRA_ANALYSIS_CONTEXT_MAX_BYTES = 8192;
+const WEAVRA_ANALYSIS_CONTEXT_MAX_BYTES = 8192;
 const utf8 = new TextEncoder();
 // Bound identities must round-trip byte-for-byte with Runtime, unlike free-form UI IDs.
 const exactIdentity = Schema.String.check(Schema.isPattern(/\S/));
@@ -353,7 +353,8 @@ export const WeavraTaskPreview = Schema.Struct({
   recipe: Schema.NullOr(Schema.Struct({ id: identifier, version: counter, digest })),
   modelRoutes: Schema.optionalKey(
     Schema.Array(WeavraPreparedModelRoute).check(
-      Schema.isLengthBetween(2, 2),
+      Schema.isMinLength(2),
+      Schema.isMaxLength(2),
       Schema.makeFilter(
         (routes) => routes[0]?.role === "Developer" && routes[1]?.role === "Reviewer",
       ),

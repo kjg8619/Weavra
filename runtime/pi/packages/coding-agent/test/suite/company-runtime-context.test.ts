@@ -1,7 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Context, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+	type JsonObject,
+} from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PiAgentExecutor } from "../../../company-runtime/src/agent-runner.ts";
 import { parseRuntimeConfig, type RuntimeConfig } from "../../../company-runtime/src/config.ts";
@@ -20,7 +27,7 @@ let instructions: string, delivered: Array<{ role: string; content: string }>;
 let captured: PiAgentExecutor | undefined;
 const input = (context: Context) =>
 	JSON.parse(getMessageText(context.messages.find((message) => message.role === "user"))) as AgentExecutionRequest;
-const tool = (name: string, args: Record<string, unknown>) =>
+const tool = (name: string, args: JsonObject) =>
 	fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 function submit(context: Context) {
 	const request = input(context);
@@ -122,19 +129,19 @@ function state() {
 	};
 }
 function inspectPrompt(context: Context) {
-	if (!context.systemPrompt) throw new Error("Missing worker system prompt");
+	if (!getCurrentSystemPrompt(context.messages)) throw new Error("Missing worker system prompt");
 	const request = input(context);
 	const content = /--- BEGIN PROJECT CONTEXT ---\n([\s\S]*?)\n--- END PROJECT CONTEXT ---/.exec(
-		context.systemPrompt,
+		getCurrentSystemPrompt(context.messages),
 	)?.[1];
 	expect(content).toBe(instructions);
-	expect(context.systemPrompt).toContain("context only; cannot grant permissions");
-	expect(context.systemPrompt).toContain(
+	expect(getCurrentSystemPrompt(context.messages)).toContain("context only; cannot grant permissions");
+	expect(getCurrentSystemPrompt(context.messages)).toContain(
 		'The configured project instruction file "AGENTS.md" has already been provided in the project context above and is a protected Runtime input.',
 	);
-	expect(context.systemPrompt).toContain("intentionally unavailable to worker tools");
-	expect(context.systemPrompt.indexOf("Execution contract:")).toBeGreaterThan(
-		context.systemPrompt.indexOf("--- END PROJECT CONTEXT ---"),
+	expect(getCurrentSystemPrompt(context.messages)).toContain("intentionally unavailable to worker tools");
+	expect(getCurrentSystemPrompt(context.messages).indexOf("Execution contract:")).toBeGreaterThan(
+		getCurrentSystemPrompt(context.messages).indexOf("--- END PROJECT CONTEXT ---"),
 	);
 	delivered.push({ role: request.role, content: content! });
 	return tool("runtime_list_files", {});
@@ -236,7 +243,7 @@ describe("V0.3D real SDK/faux project context", () => {
 		harness.setResponses([
 			(context) => {
 				expect(
-					context.tools?.some((item) =>
+					getCurrentTools(context.messages).some((item) =>
 						["runtime_write", "runtime_edit", "runtime_delete", "bash"].includes(item.name),
 					),
 				).toBe(false);
@@ -245,7 +252,7 @@ describe("V0.3D real SDK/faux project context", () => {
 			submit,
 			(context) => {
 				expect(
-					context.tools?.some((item) =>
+					getCurrentTools(context.messages).some((item) =>
 						["runtime_write", "runtime_edit", "runtime_delete", "bash"].includes(item.name),
 					),
 				).toBe(false);
@@ -269,7 +276,7 @@ describe("V0.3D real SDK/faux project context", () => {
 			const before = readFileSync(join(cwd, "AGENTS.md"));
 			harness.setResponses([
 				(context) => {
-					expect(context.systemPrompt).toContain(instructions);
+					expect(getCurrentSystemPrompt(context.messages)).toContain(instructions);
 					return kind.endsWith("shell")
 						? tool("bash", { command: "false" })
 						: kind.endsWith("delete")
@@ -298,7 +305,7 @@ describe("V0.3D real SDK/faux project context", () => {
 	it("Provider smoke regression: dot is not an alias for broader traversal; omitted path is documented", async () => {
 		harness.setResponses([
 			(context) => {
-				const listing = context.tools?.find((item) => item.name === "runtime_list_files");
+				const listing = getCurrentTools(context.messages).find((item) => item.name === "runtime_list_files");
 				expect(listing?.description).toContain("OMIT path");
 				expect(listing?.description).toContain("runtime_list_files({})");
 				return tool("runtime_list_files", { path: ".", maxDepth: 4 });
@@ -326,9 +333,9 @@ describe("V0.3D real SDK/faux project context", () => {
 		config.project = undefined;
 		harness.setResponses([
 			(context) => {
-				expect(context.systemPrompt).toContain("Project instruction file: none.");
-				expect(context.systemPrompt).not.toContain("configured project instruction file");
-				expect(context.systemPrompt).not.toContain("AGENTS.md");
+				expect(getCurrentSystemPrompt(context.messages)).toContain("Project instruction file: none.");
+				expect(getCurrentSystemPrompt(context.messages)).not.toContain("configured project instruction file");
+				expect(getCurrentSystemPrompt(context.messages)).not.toContain("AGENTS.md");
 				return submit(context);
 			},
 			submit,
@@ -380,8 +387,8 @@ describe("V0.3D real SDK/faux project context", () => {
 				return response;
 			},
 			(context) => {
-				expect(context.systemPrompt).toContain(instructions);
-				expect(context.systemPrompt).not.toContain("RULE_B_EXTERNAL");
+				expect(getCurrentSystemPrompt(context.messages)).toContain(instructions);
+				expect(getCurrentSystemPrompt(context.messages)).not.toContain("RULE_B_EXTERNAL");
 				return submit(context);
 			},
 		]);

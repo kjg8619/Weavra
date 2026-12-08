@@ -8,10 +8,11 @@ import {
 	fauxAssistantMessage,
 	fauxProvider,
 	InMemoryCredentialStore,
+	normalizeContext,
 	type OAuthCredential,
-	Type,
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type ClaudeQuery,
@@ -187,17 +188,20 @@ describe("official SDK transport authority", () => {
 		const { runtime, model, refresh, derive } = await account();
 		const sdk = fakeQuery(answer("mcp__weavra__runtime_write", { path: "src/new.ts", content: "new" }));
 		const selected = transport(runtime, sdk.query);
-		const stream = await selected.stream(model, {
-			systemPrompt: "trusted",
-			messages: [{ role: "user", content: "request", timestamp: 1 }],
-			tools: [
-				{
-					name: "runtime_write",
-					description: "write",
-					parameters: Type.Object({ path: Type.String(), content: Type.String() }),
-				},
-			],
-		});
+		const stream = await selected.stream(
+			model,
+			normalizeContext({
+				systemPrompt: "trusted",
+				messages: [{ role: "user", content: "request", timestamp: 1 }],
+				tools: [
+					{
+						name: "runtime_write",
+						description: "write",
+						parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+					},
+				],
+			}),
+		);
 		const events = [];
 		for await (const event of stream) events.push(event.type);
 		const result = await stream.result();
@@ -232,7 +236,9 @@ describe("official SDK transport authority", () => {
 	it("rejects SDK built-in calls instead of exposing them as Host tools", async () => {
 		const { runtime, model } = await account();
 		const sdk = fakeQuery(answer("Write", { file_path: "src/uncontrolled.ts", content: "bad" }));
-		const result = await (await transport(runtime, sdk.query).stream(model, { messages: [] })).result();
+		const result = await (
+			await transport(runtime, sdk.query).stream(model, normalizeContext({ messages: [] }))
+		).result();
 		expect(result.stopReason).toBe("error");
 		expect(result.content).toEqual([]);
 		expect(sdk.close).toHaveBeenCalledTimes(1);
@@ -243,7 +249,9 @@ describe("official SDK transport authority", () => {
 		const auth = vi.spyOn(runtime, "getAuth");
 		const raw = vi.spyOn(runtime, "streamSimple");
 		const sdk = fakeQuery();
-		await expect(transport(runtime, sdk.query, false).stream(model, { messages: [] })).rejects.toMatchObject({
+		await expect(
+			transport(runtime, sdk.query, false).stream(model, normalizeContext({ messages: [] })),
+		).rejects.toMatchObject({
 			code: "CLAUDE_CODE_DISABLED",
 		});
 		expect(auth).not.toHaveBeenCalled();
@@ -268,7 +276,9 @@ describe("official SDK transport authority", () => {
 		});
 		const raw = vi.spyOn(runtime, "streamSimple");
 		const sdk = fakeQuery();
-		await expect(transport(runtime, sdk.query, false).stream(model, { messages: [] })).rejects.toMatchObject({
+		await expect(
+			transport(runtime, sdk.query, false).stream(model, normalizeContext({ messages: [] })),
+		).rejects.toMatchObject({
 			code: "auth",
 		});
 		expect(raw).not.toHaveBeenCalled();
@@ -287,7 +297,9 @@ describe("official SDK transport authority", () => {
 			},
 		]);
 		const sdk = fakeQuery();
-		const result = await (await transport(runtime, sdk.query, false).stream(model, { messages: [] })).result();
+		const result = await (
+			await transport(runtime, sdk.query, false).stream(model, normalizeContext({ messages: [] }))
+		).result();
 		expect(result.stopReason).toBe("stop");
 		expect(keys).toEqual(["synthetic-key"]);
 		expect(sdk.query).not.toHaveBeenCalled();
@@ -312,12 +324,12 @@ describe("official SDK transport authority", () => {
 		});
 		const controller = new AbortController();
 		const first = transport(runtime, hanging);
-		const pending = await first.stream(model, { messages: [] }, { signal: controller.signal });
+		const pending = await first.stream(model, normalizeContext({ messages: [] }), { signal: controller.signal });
 		await started;
 		const secondSdk = fakeQuery();
 		const second = transport(runtime, secondSdk.query);
 		controller.abort();
-		const independent = await (await second.stream(model, { messages: [] })).result();
+		const independent = await (await second.stream(model, normalizeContext({ messages: [] }))).result();
 		expect((await pending.result()).stopReason).toBe("aborted");
 		expect(independent.stopReason).toBe("stop");
 		expect(close).toHaveBeenCalledTimes(1);
@@ -338,7 +350,9 @@ describe("official SDK transport authority", () => {
 			},
 			close,
 		});
-		const result = await (await transport(runtime, broken).stream(model, { messages: [] })).result();
+		const result = await (
+			await transport(runtime, broken).stream(model, normalizeContext({ messages: [] }))
+		).result();
 		expect(result.stopReason).toBe("error");
 		expect(close).toHaveBeenCalledTimes(1);
 		expect(await readdir(agentDir)).toEqual([]);
@@ -381,7 +395,9 @@ describe("official SDK transport authority", () => {
 					},
 				};
 			};
-			const stream = await transport(runtime, fake).stream(model, { messages: [] }, { signal: controller.signal });
+			const stream = await transport(runtime, fake).stream(model, normalizeContext({ messages: [] }), {
+				signal: controller.signal,
+			});
 			await started;
 			if (outcome === "abort") controller.abort();
 			const result = await stream.result();

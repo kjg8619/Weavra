@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Context, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRuntimeConfig } from "../../../company-runtime/src/config.ts";
 import type { Run } from "../../../company-runtime/src/contracts.ts";
@@ -157,9 +158,9 @@ async function runCommand(options: {
 			registerCommand: (name, command) => {
 				commands.set(name, command);
 			},
-			on: (name: string, handler: unknown) => {
+			on: ((name: string, handler: unknown) => {
 				hooks.set(name, handler as () => Promise<unknown>);
-			},
+			}) as unknown as ExtensionAPI["on"],
 		},
 		{
 			agentDir: join(harness.tempDir, "workers"),

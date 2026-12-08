@@ -3,7 +3,14 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { type Context, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+	withoutInitialSystemMessage,
+} from "@earendil-works/pi-ai";
 import type { FauxProviderRegistration } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BudgetController } from "../src/budget.ts";
@@ -214,9 +221,9 @@ describe("planning lifecycle (§3, §5)", () => {
 			(context) => {
 				seen = {
 					context: planningContext(context),
-					tools: context.tools?.map((tool) => tool.name),
-					system: context.systemPrompt,
-					messages: context.messages.length,
+					tools: getCurrentTools(context.messages).map((tool) => tool.name),
+					system: getCurrentSystemPrompt(context.messages),
+					messages: withoutInitialSystemMessage(context.messages).length,
 				};
 				return submission(DRAFT);
 			},
@@ -355,9 +362,10 @@ describe("planning lifecycle (§3, §5)", () => {
 		expect(planner).toMatchObject({ status: "FAILED", failureCode: "DRAFT_INVALID", usage: { invocations: 3 } });
 		expect(faux.state.callCount).toBe(3);
 		expect(faux.getPendingResponseCount()).toBe(1);
+		// Pi 1.8 carries the prompt and tool declarations in the leading system message.
 		// The reminder came first; the one correction answered the failed submission's tool call.
 		const roles = third!.messages.map((message) => message.role);
-		expect(roles).toEqual(["user", "assistant", "user", "assistant", "toolResult"]);
+		expect(roles).toEqual(["system", "user", "assistant", "user", "assistant", "toolResult"]);
 		expect(userTexts(third!)[1]).toBe(PLANNER_REMINDER);
 		const [correction] = toolResultTexts(third!);
 		expect(correction).toBe(
@@ -504,7 +512,13 @@ describe("planning lifecycle (§3, §5)", () => {
 		]);
 		await client.start();
 		expect((await client.settle()).planner).toMatchObject({ status: "READY", usage: { invocations: 2 } });
-		expect(context!.messages.map((message) => message.role)).toEqual(["user", "assistant", "toolResult", "user"]);
+		expect(context!.messages.map((message) => message.role)).toEqual([
+			"system",
+			"user",
+			"assistant",
+			"toolResult",
+			"user",
+		]);
 		expect(toolResultTexts(context!)).toEqual(["Tool runtime_list_files not found"]);
 		expect(userTexts(context!).at(-1)).toBe(PLANNER_REMINDER);
 	});

@@ -1,31 +1,196 @@
-import { type DesktopBridge } from "@t3tools/contracts";
+import {
+  type DesktopBridge,
+  EnvironmentId,
+  type RelayClientInstallProgressEvent,
+  WS_METHODS,
+} from "@t3tools/contracts";
+import { RelayWebClientId } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { HttpClient } from "effect/http";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
-import { remoteHttpClientLayer } from "@t3tools/client-runtime/rpc";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  type PreparedConnection,
+  BearerConnectionTarget,
+  PrimaryConnectionTarget,
+  EnvironmentSupervisor,
+} from "@t3tools/client-runtime/connection";
+import { type RpcSession } from "@t3tools/client-runtime/rpc";
+import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
+import { ManagedRelay } from "@t3tools/client-runtime/relay";
+import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import { __resetDesktopPrimaryAuthForTests } from "../environments/primary/desktopAuth";
 
-import {
-  linkPrimaryEnvironmentToCloud,
-  readPrimaryCloudLinkState,
-  type CloudLinkTarget,
-  unlinkPrimaryEnvironmentFromCloud,
-  updatePrimaryCloudPreferences,
-} from "./linkEnvironment";
+import { readCloudLinkState } from "./linkEnvironment";
 
-const TARGET: CloudLinkTarget = {
+const TARGET = {
   environmentId: "environment-1",
   label: "Desktop",
   httpBaseUrl: "http://127.0.0.1:3000",
   wsBaseUrl: "ws://127.0.0.1:3000",
 };
-const decodePreferences = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Schema.Struct({ publishAgentActivity: Schema.Boolean })),
+
+const SAVED_SERVICE_TARGET = {
+  environmentId: "saved-service",
+  label: "Service",
+  httpBaseUrl: "http://127.0.0.1:3773",
+  wsBaseUrl: "ws://127.0.0.1:3773",
+};
+
+const relayClientInstallDialog = vi.hoisted(() => ({
+  requestConfirmation: vi.fn(),
+  reportProgress: vi.fn(),
+  finish: vi.fn(),
+}));
+
+vi.mock("./relayClientInstallDialog", () => ({
+  requestRelayClientInstallConfirmation: relayClientInstallDialog.requestConfirmation,
+  reportRelayClientInstallProgress: relayClientInstallDialog.reportProgress,
+  finishRelayClientInstall: relayClientInstallDialog.finish,
+}));
+
+const createProof = vi.fn(() => Effect.succeed("dpop-proof"));
+const layerDpopSigner = Layer.succeed(
+  ManagedRelay.ManagedRelayDpopSigner,
+  ManagedRelay.ManagedRelayDpopSigner.of({
+    thumbprint: Effect.succeed("thumbprint"),
+    createProof,
+  }),
 );
 
+function layerRelay() {
+  const layerHttp = layerRemoteHttpClient(globalThis.fetch);
+  return Layer.mergeAll(
+    layerHttp,
+    ManagedRelay.layer({
+      relayUrl: "https://relay.example.test",
+      clientId: RelayWebClientId,
+    }).pipe(Layer.provideMerge(layerDpopSigner), Layer.provide(layerHttp)),
+  );
+}
+
+function layerRegistry(options?: {
+  readonly status?: { readonly status: "available"; readonly version: string };
+  readonly installEvents?: ReadonlyArray<RelayClientInstallProgressEvent>;
+}) {
+  return Layer.effect(
+    EnvironmentRegistry.EnvironmentRegistry,
+    Effect.gen(function* () {
+      const client = {
+        [WS_METHODS.cloudGetRelayClientStatus]: () =>
+          Effect.succeed(options?.status ?? { status: "available", version: "2026.6.0" }),
+        [WS_METHODS.cloudInstallRelayClient]: () =>
+          Stream.fromIterable(options?.installEvents ?? []),
+      } as unknown as RpcSession["client"];
+      const session: RpcSession = {
+        client,
+        initialConfig: Effect.never,
+        subscribeServerConfig: (input = {}) => client.subscribeServerConfig(input),
+        ready: Effect.void,
+        probe: Effect.void,
+        inboundFrames: Effect.succeed(0),
+        awaitingReply: Effect.succeed(false),
+        closed: Effect.never,
+      };
+      const makeSupervisor = Effect.fn(function* (prepared: Option.Option<PreparedConnection>) {
+        return EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: new PrimaryConnectionTarget({
+            environmentId: EnvironmentId.make(TARGET.environmentId),
+            label: TARGET.label,
+            httpBaseUrl: TARGET.httpBaseUrl,
+            wsBaseUrl: TARGET.wsBaseUrl,
+          }),
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: yield* SubscriptionRef.make(Option.some(session)),
+          prepared: yield* SubscriptionRef.make(prepared),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+      });
+      const supervisors = new Map([
+        [
+          TARGET.environmentId,
+          yield* makeSupervisor(
+            Option.some({
+              environmentId: EnvironmentId.make(TARGET.environmentId),
+              label: TARGET.label,
+              httpBaseUrl: TARGET.httpBaseUrl,
+              socketUrl: `${TARGET.wsBaseUrl}/ws`,
+              httpAuthorization: { _tag: "Bearer", token: "desktop-bearer-token" },
+              target: new PrimaryConnectionTarget({
+                environmentId: EnvironmentId.make(TARGET.environmentId),
+                label: TARGET.label,
+                httpBaseUrl: TARGET.httpBaseUrl,
+                wsBaseUrl: TARGET.wsBaseUrl,
+              }),
+            }),
+          ),
+        ],
+        [
+          SAVED_SERVICE_TARGET.environmentId,
+          yield* makeSupervisor(
+            Option.some({
+              environmentId: EnvironmentId.make(SAVED_SERVICE_TARGET.environmentId),
+              label: SAVED_SERVICE_TARGET.label,
+              httpBaseUrl: SAVED_SERVICE_TARGET.httpBaseUrl,
+              socketUrl: `${SAVED_SERVICE_TARGET.wsBaseUrl}/ws`,
+              httpAuthorization: { _tag: "Bearer", token: "saved-service-token" },
+              target: new BearerConnectionTarget({
+                environmentId: EnvironmentId.make(SAVED_SERVICE_TARGET.environmentId),
+                label: SAVED_SERVICE_TARGET.label,
+                connectionId: "saved-service-connection",
+              }),
+            }),
+          ),
+        ],
+      ]);
+      const supervisorFor = (environmentId: EnvironmentId) => supervisors.get(environmentId)!;
+      const registry = {
+        run: <A, E, R>(environmentId: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(
+            effect,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            supervisorFor(environmentId),
+          ),
+        runStream: <A, E, R>(environmentId: EnvironmentId, stream: Stream.Stream<A, E, R>) =>
+          Stream.provideService(
+            stream,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            supervisorFor(environmentId),
+          ),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"];
+      return EnvironmentRegistry.EnvironmentRegistry.of(registry);
+    }),
+  );
+}
+
+function layerServices(options?: Parameters<typeof layerRegistry>[0]) {
+  return Layer.mergeAll(layerRelay(), layerRegistry(options));
+}
+
+function withServices<A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    | HttpClient.HttpClient
+    | ManagedRelay.ManagedRelayClient
+    | EnvironmentRegistry.EnvironmentRegistry
+  >,
+  options?: Parameters<typeof layerRegistry>[0],
+) {
+  return effect.pipe(Effect.provide(layerServices(options)));
+}
+
 beforeEach(() => {
-  vi.stubEnv("VITE_T3CODE_RELAY_URL", "https://relay.t3.codes");
+  vi.clearAllMocks();
+  vi.stubEnv("VITE_T3CODE_RELAY_URL", "https://relay.example.test");
+  relayClientInstallDialog.requestConfirmation.mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -36,113 +201,43 @@ afterEach(() => {
 });
 
 describe("web cloud link environment client", () => {
-  it.effect("reads saved link metadata only from the explicit local target", () =>
+  it.effect("reads link state from the chosen environment with its own credentials", () =>
     Effect.gen(function* () {
-      const fetchMock = vi.fn().mockResolvedValue(
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
         Response.json({
           linked: true,
           cloudUserId: "user-1",
-          relayUrl: "https://relay.t3.codes",
-          relayIssuer: "https://relay.t3.codes",
+          relayUrl: "https://relay.example.test",
+          relayIssuer: "https://relay.example.test",
           managedTunnelActive: true,
           publishAgentActivity: false,
         }),
       );
-      const state = yield* readPrimaryCloudLinkState({ target: TARGET }).pipe(
-        Effect.provide(remoteHttpClientLayer(fetchMock)),
-      );
-      expect(state?.relayUrl).toBe("https://relay.t3.codes");
-      expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
-        "http://127.0.0.1:3000/api/connect/link-state",
-      ]);
-    }),
-  );
-
-  it.effect("uses desktop bearer auth rather than browser cookies for the local target", () =>
-    Effect.gen(function* () {
-      const fetchMock = vi.fn().mockResolvedValue(
-        Response.json({
-          linked: false,
-          cloudUserId: null,
-          relayUrl: null,
-          relayIssuer: null,
-          managedTunnelActive: false,
-          publishAgentActivity: false,
-        }),
-      );
+      vi.stubGlobal("fetch", fetchMock);
       vi.stubGlobal("window", {
-        location: { origin: "weavra://app" },
+        location: { origin: "t3code://app" },
         desktopBridge: {
           getLocalEnvironmentBearerToken: vi.fn().mockResolvedValue("desktop-bearer-token"),
-        } satisfies Pick<DesktopBridge, "getLocalEnvironmentBearerToken">,
+        } as unknown as DesktopBridge,
       });
-      yield* readPrimaryCloudLinkState({ target: TARGET }).pipe(
-        Effect.provide(remoteHttpClientLayer(fetchMock)),
-      );
-      const request = new Request(fetchMock.mock.calls[0]?.[0], fetchMock.mock.calls[0]?.[1]);
-      expect(request.credentials).not.toBe("include");
-      expect(request.headers.get("authorization")).toBe("Bearer desktop-bearer-token");
-    }),
-  );
 
-  it.effect("writes publishing preferences only to the explicit local target", () =>
-    Effect.gen(function* () {
-      const fetchMock = vi.fn().mockResolvedValue(
-        Response.json({
-          linked: true,
-          cloudUserId: "user-1",
-          relayUrl: "https://relay.t3.codes",
-          relayIssuer: "https://relay.t3.codes",
-          managedTunnelActive: true,
-          publishAgentActivity: true,
-        }),
-      );
-      yield* updatePrimaryCloudPreferences({ target: TARGET, publishAgentActivity: true }).pipe(
-        Effect.provide(remoteHttpClientLayer(fetchMock)),
-      );
-      expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
-        "http://127.0.0.1:3000/api/connect/preferences",
-      ]);
-      expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("POST");
-      const body = fetchMock.mock.calls[0]?.[1]?.body;
-      expect(
-        decodePreferences(
-          body instanceof Uint8Array ? new TextDecoder().decode(body) : String(body ?? ""),
-        ),
-      ).toEqual({ publishAgentActivity: true });
-    }),
-  );
-
-  it.effect("refuses hosted linking despite saved credentials and legacy configuration", () =>
-    Effect.gen(function* () {
-      const fetchMock = vi.fn();
-      vi.stubGlobal("fetch", fetchMock);
-      const error = yield* linkPrimaryEnvironmentToCloud({
-        target: TARGET,
-        clerkToken: "legacy-clerk-token",
-        mode: "publish_only",
-      }).pipe(Effect.flip);
-      expect(error._tag).toBe("CloudEnvironmentLinkError");
-      expect(fetchMock).not.toHaveBeenCalled();
-    }),
-  );
-
-  it.effect("unlinks locally without reusing credentials to contact the inherited relay", () =>
-    Effect.gen(function* () {
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(
-          Response.json({ ok: true, endpointRuntimeStatus: { status: "disabled" } }),
+      for (const [target, token] of [
+        [TARGET, "desktop-bearer-token"],
+        [SAVED_SERVICE_TARGET, "saved-service-token"],
+      ] as const) {
+        fetchMock.mockClear();
+        yield* withServices(
+          readCloudLinkState({
+            target: { environmentId: EnvironmentId.make(target.environmentId) },
+          }),
         );
-      yield* unlinkPrimaryEnvironmentFromCloud({
-        target: TARGET,
-        clerkToken: "legacy-clerk-token",
-      }).pipe(Effect.provide(remoteHttpClientLayer(fetchMock)));
-      expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
-        "http://127.0.0.1:3000/api/connect/unlink",
-      ]);
-      const request = new Request(fetchMock.mock.calls[0]?.[0], fetchMock.mock.calls[0]?.[1]);
-      expect([...request.headers.values()].join("\n")).not.toContain("legacy-clerk-token");
+
+        const [input, init] = fetchMock.mock.calls[0]!;
+        const request = new Request(input, init);
+        expect(new URL(request.url).origin).toBe(target.httpBaseUrl);
+        expect(request.credentials).not.toBe("include");
+        expect(request.headers.get("authorization")).toBe(`Bearer ${token}`);
+      }
     }),
   );
 });

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkerTools, WORKER_FILE_TOOLS } from "../src/agent-tools.ts";
 import { parseRuntimeConfig } from "../src/config.ts";
@@ -54,7 +54,7 @@ async function create(mutation?: "compatible" | "strict") {
 async function call(name: string, params: Record<string, unknown>, id = "call") {
 	const tool = worker.tools.find((candidate) => candidate.name === name);
 	if (!tool) throw new Error("Tool unavailable");
-	const result = await tool.execute(id, params, controller.signal, undefined, {} as ExtensionContext);
+	const result = await tool.execute(id, params, controller.signal, undefined, {} as ExtensionToolContext);
 	return result.content
 		.filter((part) => part.type === "text")
 		.map((part) => part.text)

@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -21,7 +22,7 @@ const fixture = Effect.fn("dirtyBaselineTest.fixture")(function* () {
       cwd: project,
       args: ["--no-optional-locks", ...args],
       env: {
-        PATH: process.env.PATH,
+        PATH: (yield* HostProcess.Environment).PATH,
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_COUNT: "0",

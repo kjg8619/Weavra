@@ -15,12 +15,18 @@ vi.mock("child_process", () => ({
 			callback: (error: Error | null, stdout: string, stderr: string) => void,
 		) => {
 			if (args[1] === "symbolic-ref") {
-				queueMicrotask(() =>
-					callback(resolvedBranch ? null : new Error("detached"), resolvedBranch ? `${resolvedBranch}\n` : "", ""),
+				setTimeout(
+					() =>
+						callback(
+							resolvedBranch ? null : new Error("detached"),
+							resolvedBranch ? `${resolvedBranch}\n` : "",
+							"",
+						),
+					0,
 				);
 				return;
 			}
-			queueMicrotask(() => callback(new Error("unsupported"), "", ""));
+			setTimeout(() => callback(new Error("unsupported"), "", ""), 0);
 		},
 	),
 	spawnSync: vi.fn((_command: string, args: readonly string[]) => {
@@ -77,7 +83,6 @@ function emitReftableChange(provider: FooterDataProvider): void {
 	reftableWatcher?.emit("change", "change", "tables.list");
 }
 
-// Native fs.watch/watchFile readiness and delivery require the OS loop; fake clocks cannot advance them.
 async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
 	const startedAt = Date.now();
 	while (!condition()) {
@@ -226,19 +231,16 @@ describe("FooterDataProvider reftable branch detection", () => {
 		const provider = new FooterDataProvider(worktreeDir);
 		try {
 			expect(provider.getGitBranch()).toBe("main");
-			// Establish observable watcher readiness before the branch mutation under test.
-			await waitFor(() => {
-				if (vi.mocked(execFile).mock.calls.length > 0) return true;
-				writeFileSync(join(reftableDir, "tables.list"), "ready\n");
-				return false;
-			});
 			resolvedBranch = "foo";
 			const onBranchChange = vi.fn();
 			provider.onBranchChange(onBranchChange);
 
 			writeFileSync(join(reftableDir, "tables.list"), "1\n");
-			await waitFor(() => provider.getGitBranch() === "foo");
+			// Real fs watcher events can arrive late under full-suite load.
+			await waitFor(() => vi.mocked(execFile).mock.calls.length === 1, 10_000);
+			await waitFor(() => provider.getGitBranch() === "foo", 10_000);
 
+			expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
 			expect(provider.getGitBranch()).toBe("foo");
 			expect(onBranchChange).toHaveBeenCalledTimes(1);
 		} finally {

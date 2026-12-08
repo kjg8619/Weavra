@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
-import { ClientOrchestrationCommand, ThreadTurnStartCommand } from "./orchestration.ts";
+import { OrchestrationV2Command } from "./orchestrationV2.ts";
 import { WeavraControlErrorCode } from "./weavraControl.ts";
 import {
   WeavraAnalysisContext,
@@ -65,8 +65,7 @@ const decodeTask = Schema.decodeUnknownSync(WeavraTask);
 const decodeReceipt = Schema.decodeUnknownSync(WeavraTaskReceipt);
 const decodeFailureSummary = Schema.decodeUnknownSync(WeavraTaskFailureSummary);
 const decodeTaskId = Schema.decodeUnknownSync(WeavraTaskId);
-const decodeThreadTurnStartCommand = Schema.decodeUnknownSync(ThreadTurnStartCommand);
-const decodeClientOrchestrationCommand = Schema.decodeUnknownSync(ClientOrchestrationCommand);
+const decodeClientOrchestrationCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
 const decodeTaskAnalyzeInput = Schema.decodeUnknownSync(WeavraTaskAnalyzeInput);
 const encodeTaskJson = Schema.encodeSync(Schema.fromJsonString(WeavraTask));
 const decodeTaskJson = Schema.decodeSync(Schema.fromJsonString(WeavraTask));
@@ -225,24 +224,18 @@ describe("controlled task contracts", () => {
 
   it("keeps controlled analysis authority out of generic client turn commands", () => {
     const command = {
-      type: "thread.turn.start",
+      type: "message.dispatch",
       commandId: "turn",
       threadId: "thread",
-      message: {
-        messageId: "message",
-        role: "user",
-        text: "Analyze only",
-        attachments: [],
-      },
-      runtimeMode: "full-access",
-      interactionMode: "default",
+      messageId: "message",
+      createdBy: "user",
+      creationSource: "web",
+      dispatchMode: { type: "start_immediately" },
+      text: "Analyze only",
+      attachments: [],
       controlledAnalysis: { taskId, expectedRevision: 1 },
-      createdAt: task.createdAt,
     };
-    expect(decodeThreadTurnStartCommand(command).controlledAnalysis).toEqual({
-      taskId,
-      expectedRevision: 1,
-    });
+    expect(decodeClientOrchestrationCommand(command)).toMatchObject({ type: "message.dispatch" });
     expect("controlledAnalysis" in decodeClientOrchestrationCommand(command)).toBe(false);
     expect(
       decodeTaskAnalyzeInput({
@@ -522,7 +515,7 @@ describe("controlled task contracts", () => {
   });
 
   it("does not expose internal task updates to client orchestration", () => {
-    const decode = Schema.decodeUnknownSync(ClientOrchestrationCommand);
+    const decode = Schema.decodeUnknownSync(OrchestrationV2Command);
     expect(() =>
       decode({
         type: "thread.weavra-task.set",

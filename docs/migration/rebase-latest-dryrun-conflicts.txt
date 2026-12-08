@@ -1,0 +1,839 @@
+# Dry-run: git merge-tree --write-tree <upstream-tag> <weavra-snapshot-on-fork-point> (git 2.54)
+## runtime/pi onto Pi v1.8.0 (116)
+CONFLICT (content): Merge conflict in .github/workflows/ci.yml
+CONFLICT (content): Merge conflict in .pi/skills/release.md
+CONFLICT (content): Merge conflict in README.md
+CONFLICT (content): Merge conflict in package-lock.json
+CONFLICT (content): Merge conflict in package.json
+CONFLICT (content): Merge conflict in packages/agent/package.json
+CONFLICT (content): Merge conflict in packages/ai/package.json
+CONFLICT (modify/delete): packages/ai/scripts/generate-models.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/ai/scripts/generate-models.ts left in tree.
+CONFLICT (content): Merge conflict in packages/ai/src/api/openai-codex-responses.ts
+CONFLICT (content): Merge conflict in packages/ai/src/models-store.ts
+CONFLICT (content): Merge conflict in packages/ai/src/providers/all.ts
+CONFLICT (content): Merge conflict in packages/ai/src/providers/radius.ts
+CONFLICT (modify/delete): packages/ai/src/utils/pi-user-agent.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/ai/src/utils/pi-user-agent.ts left in tree.
+CONFLICT (content): Merge conflict in packages/ai/test/anthropic-auth-token.test.ts
+CONFLICT (content): Merge conflict in packages/ai/test/anthropic-sse-parsing.test.ts
+CONFLICT (content): Merge conflict in packages/ai/test/azure-openai-base-url.test.ts
+CONFLICT (content): Merge conflict in packages/ai/test/google-raw-stop-reason.test.ts
+CONFLICT (content): Merge conflict in packages/ai/test/google-vertex-api-key-resolution.test.ts
+CONFLICT (content): Merge conflict in packages/ai/test/mistral-http-transport.test.ts
+CONFLICT (content): Merge conflict in packages/ai/test/openai-codex-stream.test.ts
+CONFLICT (content): Merge conflict in packages/ai/test/xai-responses.test.ts
+CONFLICT (content): Merge conflict in packages/ai/test/zai-coding-plan-models.test.ts
+CONFLICT (content): Merge conflict in packages/chord/package.json
+CONFLICT (modify/delete): packages/client/package.json deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/client/package.json left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/CHANGELOG.md
+CONFLICT (content): Merge conflict in packages/coding-agent/README.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/compaction.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/containerization.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/custom-provider.md
+CONFLICT (modify/delete): packages/coding-agent/docs/development.md deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/docs/development.md left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/environment-variables.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/extensions.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/index.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/json.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/keybindings.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/models.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/packages.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/prompt-templates.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/providers.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/quickstart.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/rpc.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/sdk.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/security.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/session-format.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/sessions.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/settings.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/shell-aliases.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/skills.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/termux.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/themes.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/usage.md
+CONFLICT (content): Merge conflict in packages/coding-agent/docs/windows.md
+CONFLICT (modify/delete): packages/coding-agent/npm-shrinkwrap.json deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/npm-shrinkwrap.json left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/package.json
+CONFLICT (content): Merge conflict in packages/coding-agent/src/cli/args.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/src/cli/startup-ui.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/src/config.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/src/core/model-runtime.ts
+CONFLICT (modify/delete): packages/coding-agent/src/core/provider-attribution.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/src/core/provider-attribution.ts left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/src/core/provider-composer.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/src/core/remote-catalog-provider.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/src/core/settings-manager.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/src/core/slash-commands.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/src/core/system-prompt.ts
+CONFLICT (modify/delete): packages/coding-agent/src/experimental/client-runtime.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/src/experimental/client-runtime.ts left in tree.
+CONFLICT (modify/delete): packages/coding-agent/src/experimental/client.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/src/experimental/client.ts left in tree.
+CONFLICT (modify/delete): packages/coding-agent/src/experimental/radius-auth.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/src/experimental/radius-auth.ts left in tree.
+CONFLICT (modify/delete): packages/coding-agent/src/experimental/radius-relay.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/src/experimental/radius-relay.ts left in tree.
+CONFLICT (modify/delete): packages/coding-agent/src/experimental/server.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/src/experimental/server.ts left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/src/main.ts
+CONFLICT (modify/delete): packages/coding-agent/src/modes/interactive/components/first-time-setup.ts deleted in refs/weavra/cr-runtime and modified in v1.8.0.  Version v1.8.0 of packages/coding-agent/src/modes/interactive/components/first-time-setup.ts left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/src/modes/interactive/components/settings-selector.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/src/modes/interactive/external-editor.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/src/modes/interactive/interactive-mode.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/src/modes/interactive/session-share.ts
+CONFLICT (modify/delete): packages/coding-agent/src/modes/interactive/theme/theme-schema.json deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/src/modes/interactive/theme/theme-schema.json left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/src/package-manager-cli.ts
+CONFLICT (modify/delete): packages/coding-agent/src/utils/changelog.ts deleted in refs/weavra/cr-runtime and modified in v1.8.0.  Version v1.8.0 of packages/coding-agent/src/utils/changelog.ts left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/src/utils/pi-user-agent.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/test/agent-session-concurrent.test.ts
+CONFLICT (modify/delete): packages/coding-agent/test/changelog.test.ts deleted in refs/weavra/cr-runtime and modified in v1.8.0.  Version v1.8.0 of packages/coding-agent/test/changelog.test.ts left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/test/config.test.ts
+CONFLICT (modify/delete): packages/coding-agent/test/experimental-cli-entry.test.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/test/experimental-cli-entry.test.ts left in tree.
+CONFLICT (modify/delete): packages/coding-agent/test/experimental-radius-relay.test.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/test/experimental-radius-relay.test.ts left in tree.
+CONFLICT (modify/delete): packages/coding-agent/test/experimental-remote-runtime.test.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/test/experimental-remote-runtime.test.ts left in tree.
+CONFLICT (modify/delete): packages/coding-agent/test/experimental-server-lifecycle.test.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/test/experimental-server-lifecycle.test.ts left in tree.
+CONFLICT (modify/delete): packages/coding-agent/test/experimental-session-directory.test.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/test/experimental-session-directory.test.ts left in tree.
+CONFLICT (modify/delete): packages/coding-agent/test/first-time-setup.test.ts deleted in refs/weavra/cr-runtime and modified in v1.8.0.  Version v1.8.0 of packages/coding-agent/test/first-time-setup.test.ts left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/test/footer-data-provider.test.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/test/model-registry.test.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/test/package-command-paths.test.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/test/radius.test.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/test/remote-catalog-provider.test.ts
+CONFLICT (modify/delete): packages/coding-agent/test/sdk-openrouter-attribution.test.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/coding-agent/test/sdk-openrouter-attribution.test.ts left in tree.
+CONFLICT (content): Merge conflict in packages/coding-agent/test/session-share.test.ts
+CONFLICT (content): Merge conflict in packages/coding-agent/test/system-prompt.test.ts
+CONFLICT (content): Merge conflict in packages/evals/README.md
+CONFLICT (content): Merge conflict in packages/evals/package.json
+CONFLICT (modify/delete): packages/evals/src/pi-harness.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/evals/src/pi-harness.ts left in tree.
+CONFLICT (modify/delete): packages/evals/test/pi-harness.test.ts deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/evals/test/pi-harness.test.ts left in tree.
+CONFLICT (modify/delete): packages/protocol/package.json deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/protocol/package.json left in tree.
+CONFLICT (modify/delete): packages/server/package.json deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/server/package.json left in tree.
+CONFLICT (modify/delete): packages/session-backends/sqlite-node/package.json deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of packages/session-backends/sqlite-node/package.json left in tree.
+CONFLICT (content): Merge conflict in packages/telemetry/package.json
+CONFLICT (content): Merge conflict in packages/tui/package.json
+CONFLICT (content): Merge conflict in scripts/build-binaries.sh
+CONFLICT (content): Merge conflict in scripts/check-runtime-deps.mjs
+CONFLICT (modify/delete): scripts/coding-agent-consumer.mjs deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of scripts/coding-agent-consumer.mjs left in tree.
+CONFLICT (modify/delete): scripts/coding-agent-consumer.test.mjs deleted in v1.8.0 and modified in refs/weavra/cr-runtime.  Version refs/weavra/cr-runtime of scripts/coding-agent-consumer.test.mjs left in tree.
+CONFLICT (content): Merge conflict in scripts/local-release.mjs
+CONFLICT (content): Merge conflict in scripts/publish-model-catalog.mjs
+CONFLICT (content): Merge conflict in scripts/publish.mjs
+CONFLICT (content): Merge conflict in scripts/release-packages.mjs
+CONFLICT (content): Merge conflict in scripts/release.mjs
+CONFLICT (content): Merge conflict in scripts/sync-versions.js
+CONFLICT (content): Merge conflict in scripts/sync-versions.test.mjs
+
+## app/t3code onto T3Code v0.1.14 (719)
+CONFLICT (content): Merge conflict in AGENTS.md
+CONFLICT (content): Merge conflict in apps/desktop/package.json
+CONFLICT (content): Merge conflict in apps/desktop/scripts/electron-launcher.mjs
+CONFLICT (content): Merge conflict in apps/desktop/scripts/electron-launcher.test.mjs
+CONFLICT (content): Merge conflict in apps/desktop/scripts/verify-preload-bundle.mjs
+CONFLICT (content): Merge conflict in apps/desktop/scripts/verify-preload-bundle.test.mjs
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopApp.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopAppIdentity.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopAppIdentity.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopClerk.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopClerk.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopConnectionCatalogStore.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopEarlyElectronStartup.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopEarlyElectronStartup.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopEnvironment.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopEnvironment.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopLinuxUrlHandler.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/app/DesktopPreReadyPlatform.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/backend/DesktopBackendConfiguration.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/backend/DesktopBackendConfiguration.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/electron/ElectronProtocol.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/electron/ElectronProtocol.ts
+CONFLICT (modify/delete): apps/desktop/src/electron/ElectronUpdater.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/desktop/src/electron/ElectronUpdater.test.ts left in tree.
+CONFLICT (modify/delete): apps/desktop/src/electron/ElectronUpdater.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/desktop/src/electron/ElectronUpdater.ts left in tree.
+CONFLICT (content): Merge conflict in apps/desktop/src/main.ts
+CONFLICT (modify/delete): apps/desktop/src/permissions/MacPermissionHelper.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/desktop/src/permissions/MacPermissionHelper.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/desktop/src/permissions/MacPermissionHelper.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/preload.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/preview/BrowserImport/BrowserImport.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/snapShot/DesktopSnapShot.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/snapShot/DesktopSnapShot.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/snapShot/PortalCaptureShortcut.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/snapShot/snapShot.ts
+CONFLICT (modify/delete): apps/desktop/src/ssh/DesktopSshEnvironment.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/desktop/src/ssh/DesktopSshEnvironment.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/desktop/src/updates/DesktopRemoteUpdates.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/updates/DesktopRemoteUpdates.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/updates/DesktopUpdates.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/updates/DesktopUpdates.ts
+CONFLICT (modify/delete): apps/desktop/src/updates/releaseNotes.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/desktop/src/updates/releaseNotes.test.ts left in tree.
+CONFLICT (modify/delete): apps/desktop/src/updates/releaseNotes.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/desktop/src/updates/releaseNotes.ts left in tree.
+CONFLICT (modify/delete): apps/desktop/src/updates/remoteUpdateFlow.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/desktop/src/updates/remoteUpdateFlow.test.ts left in tree.
+CONFLICT (modify/delete): apps/desktop/src/updates/remoteUpdateFlow.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/desktop/src/updates/remoteUpdateFlow.ts left in tree.
+CONFLICT (modify/delete): apps/desktop/src/updates/updateMachine.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/desktop/src/updates/updateMachine.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/desktop/src/updates/updateMachine.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/updates/updatesTestHarness.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/window/DesktopApplicationMenu.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/window/DesktopApplicationMenu.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/window/DesktopWindow.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/wsl/DesktopWslEnvironment.test.ts
+CONFLICT (content): Merge conflict in apps/desktop/src/wsl/DesktopWslEnvironment.ts
+CONFLICT (content): Merge conflict in apps/desktop/vite.config.ts
+CONFLICT (content): Merge conflict in apps/marketing/astro.config.mjs
+CONFLICT (content): Merge conflict in apps/marketing/scripts/stage-install-scripts.mjs
+CONFLICT (modify/delete): apps/marketing/src/assets/app-desktop.webp deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/marketing/src/assets/app-desktop.webp left in tree.
+CONFLICT (content): Merge conflict in apps/marketing/src/layouts/Layout.astro
+CONFLICT (modify/delete): apps/marketing/src/lib/homeMotion.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/marketing/src/lib/homeMotion.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/marketing/src/lib/homeMotion.ts
+CONFLICT (modify/delete): apps/marketing/src/lib/releases.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/marketing/src/lib/releases.ts left in tree.
+CONFLICT (content): Merge conflict in apps/marketing/src/lib/site.ts
+CONFLICT (modify/delete): apps/marketing/src/lib/tweets.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/marketing/src/lib/tweets.ts left in tree.
+CONFLICT (content): Merge conflict in apps/marketing/src/pages/95.astro
+CONFLICT (content): Merge conflict in apps/marketing/src/pages/[...locale]/download.astro
+CONFLICT (content): Merge conflict in apps/marketing/src/pages/[...locale]/index.astro
+CONFLICT (content): Merge conflict in apps/marketing/src/pages/legal.astro
+CONFLICT (content): Merge conflict in apps/marketing/src/pages/privacy-policy.astro
+CONFLICT (content): Merge conflict in apps/marketing/src/pages/schema/t3.json.ts
+CONFLICT (content): Merge conflict in apps/marketing/src/pages/security-policy.astro
+CONFLICT (content): Merge conflict in apps/marketing/src/pages/terms-of-service.astro
+CONFLICT (content): Merge conflict in apps/marketing/vercel.ts
+CONFLICT (add/add): Merge conflict in apps/mobile/app.config.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/app.config.ts
+CONFLICT (content): Merge conflict in apps/mobile/assets/android-icon-mark.png
+CONFLICT (modify/delete): apps/mobile/assets/android-splash-icon-dev.png deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/assets/android-splash-icon-dev.png left in tree.
+CONFLICT (modify/delete): apps/mobile/assets/android-splash-icon-nightly.png deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/assets/android-splash-icon-nightly.png left in tree.
+CONFLICT (modify/delete): apps/mobile/assets/android-splash-icon-prod.png deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/assets/android-splash-icon-prod.png left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/eas.json
+CONFLICT (content): Merge conflict in apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorModule.kt
+CONFLICT (modify/delete): apps/mobile/modules/t3-subscription-widget/android/src/main/java/expo/modules/t3subscriptionwidget/SubscriptionUsageWidget.kt deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/modules/t3-subscription-widget/android/src/main/java/expo/modules/t3subscriptionwidget/SubscriptionUsageWidget.kt left in tree.
+CONFLICT (modify/delete): apps/mobile/modules/t3-subscription-widget/android/src/main/res/values/strings.xml deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/modules/t3-subscription-widget/android/src/main/res/values/strings.xml left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/package.json
+CONFLICT (content): Merge conflict in apps/mobile/src/App.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/Stack.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/components/BrandMark.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/components/CompactBrandTitle.tsx
+CONFLICT (modify/delete): apps/mobile/src/components/T3Wordmark.tsx deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/components/T3Wordmark.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/connection/platform.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/features/agent-awareness/agentLiveActivity.ios.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/features/agent-awareness/agentLiveActivity.ts
+CONFLICT (modify/delete): apps/mobile/src/features/agent-awareness/androidNotifications.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/src/features/agent-awareness/androidNotifications.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/features/agent-awareness/androidNotifications.ts
+CONFLICT (modify/delete): apps/mobile/src/features/agent-awareness/liveActivityPreferences.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/agent-awareness/liveActivityPreferences.test.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/agent-awareness/liveActivityPreferences.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/agent-awareness/liveActivityPreferences.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/agent-awareness/registrationPayload.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/agent-awareness/registrationPayload.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/agent-awareness/remoteRegistration.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/agent-awareness/remoteRegistration.ts left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/features/cloud/CloudAuthProvider.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/features/cloud/CloudAuthProvider.tsx
+CONFLICT (modify/delete): apps/mobile/src/features/cloud/T3ConnectProfilePage.tsx deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/cloud/T3ConnectProfilePage.tsx left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/cloud/cloud-drafts.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/cloud/cloud-drafts.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/cloud/linkEnvironment.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/cloud/linkEnvironment.test.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/cloud/linkEnvironment.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/cloud/linkEnvironment.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/cloud/managedRelayState.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/cloud/managedRelayState.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/cloud/publicConfig.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/src/features/cloud/publicConfig.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/features/connection/pairing.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/features/diagnostics/SettingsDiagnosticsRouteScreen.tsx
+CONFLICT (modify/delete): apps/mobile/src/features/diagnostics/crash-log-model.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/src/features/diagnostics/crash-log-model.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/features/diagnostics/crash-log-model.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/features/home/HomeRouteScreen.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/home/HomeScreen.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/home/usePendingTaskListActions.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/features/observability/tracing.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/settings/SettingsAuthRouteScreen.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/settings/SettingsLegalRouteScreen.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/settings/SettingsNotificationsRouteScreen.tsx
+CONFLICT (modify/delete): apps/mobile/src/features/settings/SettingsRouteScreen.logic.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/settings/SettingsRouteScreen.logic.ts left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/features/settings/SettingsRouteScreen.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/settings/components/SettingsLegalDocumentRouteScreen.tsx
+CONFLICT (modify/delete): apps/mobile/src/features/settings/lib/legal-document-url.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/settings/lib/legal-document-url.test.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/settings/lib/legal-document-url.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/settings/lib/legal-document-url.ts left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/features/showcase/ShowcaseCaptureCoordinator.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/NewTaskDraftRouteScreen.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/NewTaskDraftScreen.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/ThreadComposer.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/ThreadDetailScreen.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/ThreadFeed.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/ThreadRouteScreen.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/new-task-flow-provider.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/pending-thread-feed.ts
+CONFLICT (modify/delete): apps/mobile/src/features/threads/thread-list-items.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/src/features/threads/thread-list-items.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/thread-list-v2-items.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/thread-work-log.tsx
+CONFLICT (content): Merge conflict in apps/mobile/src/features/threads/use-composer-command-menu.ts
+CONFLICT (modify/delete): apps/mobile/src/features/updates/app-updates.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/updates/app-updates.test.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/features/updates/app-updates.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/features/updates/app-updates.ts left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/lib/appLinking.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/lib/appLinking.ts
+CONFLICT (add/add): Merge conflict in apps/mobile/src/lib/atomic-file.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/lib/atomic-file.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/lib/attachmentUpload.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/lib/attachmentUpload.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/lib/authClientMetadata.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/lib/composer-image-schema.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/lib/composerAttachmentUploadQueue.test.ts
+CONFLICT (modify/delete): apps/mobile/src/lib/connection.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/src/lib/connection.test.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/lib/mobileBranding.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/mobile/src/lib/mobileBranding.ts left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/lib/mobileTheme.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/persistence/mobile-storage.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/acknowledged-thread-messages.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/composer-attachment-uploads.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/edit-pending-thread-message.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/edit-pending-thread-message.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/new-task-draft-key.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/pending-new-tasks-model.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/pending-new-tasks-model.ts
+CONFLICT (modify/delete): apps/mobile/src/state/pending-task-editor-writes.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/src/state/pending-task-editor-writes.test.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/state/pending-task-editor-writes.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/src/state/pending-task-editor-writes.ts left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/state/recover-failed-thread-draft.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/thread-outbox-manager.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/thread-outbox-model.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/thread-outbox-removal.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/thread-outbox-removal.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/thread-outbox-storage.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/thread-outbox.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/thread-outbox.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/use-composer-drafts.test.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/use-composer-drafts.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/use-pending-new-tasks.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/use-thread-composer-state.ts
+CONFLICT (modify/delete): apps/mobile/src/state/use-thread-outbox-drain.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/src/state/use-thread-outbox-drain.test.ts left in tree.
+CONFLICT (modify/delete): apps/mobile/src/state/use-thread-outbox-drain.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/src/state/use-thread-outbox-drain.ts left in tree.
+CONFLICT (content): Merge conflict in apps/mobile/src/state/use-thread-outbox.ts
+CONFLICT (content): Merge conflict in apps/mobile/src/state/use-thread-selection.ts
+CONFLICT (modify/delete): apps/mobile/src/widgets/AgentActivity.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/mobile/src/widgets/AgentActivity.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/integration/OrchestrationEngineHarness.integration.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/integration/OrchestrationEngineHarness.integration.ts left in tree.
+CONFLICT (modify/delete): apps/server/integration/orphanedProviderSessionStartup.integration.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/integration/orphanedProviderSessionStartup.integration.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/integration/providerService.integration.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/integration/providerService.integration.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/package.json
+CONFLICT (content): Merge conflict in apps/server/scripts/cli.ts
+CONFLICT (content): Merge conflict in apps/server/scripts/cliErrors.ts
+CONFLICT (content): Merge conflict in apps/server/scripts/migrate-dev-db.ts
+CONFLICT (content): Merge conflict in apps/server/scripts/t3-sqlite-state.ts
+CONFLICT (content): Merge conflict in apps/server/src/auth/RpcAuthorization.ts
+CONFLICT (modify/delete): apps/server/src/bin.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/bin.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/bin.ts
+CONFLICT (content): Merge conflict in apps/server/src/checkpointing/CheckpointStore.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/checkpointing/CheckpointStore.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/app.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/config.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/config.ts
+CONFLICT (modify/delete): apps/server/src/cli/connect.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/server/src/cli/connect.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/cli/connect.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/server/src/cli/connect.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/cli/invocation.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/invocation.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/pair.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/pair.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/server.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/service.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/service.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/theme.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/triage.ts
+CONFLICT (modify/delete): apps/server/src/cli/triagePrompt.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/cli/triagePrompt.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/cli/triagePrompt.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/cli/triagePrompt.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/cli/uninstall.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/update.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cli/update.ts
+CONFLICT (modify/delete): apps/server/src/cli/updateProgress.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/server/src/cli/updateProgress.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/cloud/CliState.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/CliState.ts
+CONFLICT (modify/delete): apps/server/src/cloud/CliTokenManager.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/server/src/cloud/CliTokenManager.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/cloud/CliTokenManager.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/server/src/cloud/CliTokenManager.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/cloud/ManagedEndpointRuntime.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/ManagedEndpointRuntime.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/bootService.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/bootService.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/config.ts
+CONFLICT (modify/delete): apps/server/src/cloud/http.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/server/src/cloud/http.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/cloud/http.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/pinnedRuntime.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/pinnedRuntime.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/publicConfig.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/publicConfig.ts
+CONFLICT (modify/delete): apps/server/src/cloud/relayResponse.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/server/src/cloud/relayResponse.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/cloud/relayResponse.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/server/src/cloud/relayResponse.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/cloud/relayTracing.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/selfUpdate.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/selfUpdate.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/servicePreflight.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/servicePreflight.ts
+CONFLICT (content): Merge conflict in apps/server/src/cloud/serviceProtocol.ts
+CONFLICT (add/add): Merge conflict in apps/server/src/cloud/traceRelayRequest.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/desktopUpdate/DesktopAppUpdate.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/desktopUpdate/DesktopAppUpdate.ts
+CONFLICT (content): Merge conflict in apps/server/src/device/sshDeviceScript.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/environment/ServerEnvironment.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/environment/ServerEnvironment.ts
+CONFLICT (content): Merge conflict in apps/server/src/git/GitManager.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/git/GitManager.ts
+CONFLICT (content): Merge conflict in apps/server/src/mcp/McpHttpServer.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/mcp/McpHttpServer.ts
+CONFLICT (content): Merge conflict in apps/server/src/mcp/McpInvocationContext.ts
+CONFLICT (content): Merge conflict in apps/server/src/mcp/toolkits/pullRequests/tools.ts
+CONFLICT (modify/delete): apps/server/src/orchestration/ActivityPayloadProjection.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/ActivityPayloadProjection.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/CheckpointReactor.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/CheckpointReactor.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/CheckpointReactor.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/CheckpointReactor.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/OrchestrationEngine.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/OrchestrationEngine.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/OrchestrationEngine.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/OrchestrationEngine.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/ProjectionPipeline.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/ProjectionPipeline.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/ProjectionPipeline.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/ProjectionPipeline.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/ProjectionSnapshotQuery.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/ProjectionSnapshotQuery.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/ProjectionSnapshotQuery.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/ProjectionSnapshotQuery.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/ProviderCommandReactor.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/ProviderCommandReactor.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/ProviderCommandReactor.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/ProviderCommandReactor.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/ProviderRuntimeIngestion.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/ProviderRuntimeIngestion.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/Layers/ProviderRuntimeIngestion.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/Layers/ProviderRuntimeIngestion.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/ThreadSettlementReactor.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/ThreadSettlementReactor.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/decider.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/decider.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/projector.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/projector.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/orchestration/projector.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/orchestration/projector.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/os-jank.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/os-jank.ts
+CONFLICT (modify/delete): apps/server/src/persistence/Layers/OrchestrationCommandReceipts.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/persistence/Layers/OrchestrationCommandReceipts.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/persistence/Layers/OrchestrationEventStore.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/persistence/Layers/OrchestrationEventStore.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/persistence/Migrations.ts
+CONFLICT (modify/delete): apps/server/src/persistence/Services/OrchestrationCommandReceipts.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/persistence/Services/OrchestrationCommandReceipts.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/project/AgentSessionImporter.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/provider/CodexDeveloperInstructions.ts
+CONFLICT (modify/delete): apps/server/src/provider/Layers/AntigravityProvider.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/AntigravityProvider.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/ClaudeProvider.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/ClaudeProvider.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/CodexAdapter.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/CodexAdapter.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/CodexAdapter.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/CodexAdapter.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/CodexProvider.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/CodexProvider.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/CodexSessionRuntime.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/CodexSessionRuntime.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/CodexSessionRuntime.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/CodexSessionRuntime.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/CursorProvider.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/CursorProvider.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/CursorProvider.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/CursorProvider.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/GrokProvider.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/GrokProvider.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/OpenCodeAdapter.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/OpenCodeAdapter.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/OpenCodeProvider.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/OpenCodeProvider.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/ProviderAuthService.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/ProviderAuthService.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/ProviderRegistry.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/ProviderRegistry.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/ProviderService.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/ProviderService.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/ProviderService.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/ProviderService.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/codexLaunchArgs.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/codexLaunchArgs.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/Layers/codexLaunchArgs.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/Layers/codexLaunchArgs.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/provider/ModelManifest.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/provider/ModelManifest.ts
+CONFLICT (modify/delete): apps/server/src/provider/RuntimeInstructions.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/RuntimeInstructions.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/RuntimeInstructions.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/RuntimeInstructions.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/provider/opencodeRuntime.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/provider/opencodeRuntime.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/provider/providerMaintenanceRunner.ts
+CONFLICT (content): Merge conflict in apps/server/src/relay/AgentAwarenessRelay.test.ts
+CONFLICT (modify/delete): apps/server/src/server.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/server.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/server.ts
+CONFLICT (content): Merge conflict in apps/server/src/serverRuntimeStartup.ts
+CONFLICT (modify/delete): apps/server/src/sourceControl/PrTemplateDetection.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/sourceControl/PrTemplateDetection.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/storageCleanup.ts
+CONFLICT (content): Merge conflict in apps/server/src/telemetry/AnalyticsService.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/telemetry/AnalyticsService.ts
+CONFLICT (modify/delete): apps/server/src/telemetry/Identify.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/server/src/telemetry/Identify.test.ts left in tree.
+CONFLICT (modify/delete): apps/server/src/telemetry/Identify.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/server/src/telemetry/Identify.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/terminal/Manager.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/terminal/Manager.ts
+CONFLICT (content): Merge conflict in apps/server/src/testUtils/gitConfig.setup.ts
+CONFLICT (content): Merge conflict in apps/server/src/vcs/GitVcsDriver.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/vcs/GitVcsDriverCore.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/vcs/GitVcsDriverCore.ts
+CONFLICT (modify/delete): apps/server/src/vcs/VcsProvisioningService.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/server/src/vcs/VcsProvisioningService.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/server/src/workspace/WorkspaceFileSystem.test.ts
+CONFLICT (content): Merge conflict in apps/server/src/workspace/WorkspaceFileSystem.ts
+CONFLICT (content): Merge conflict in apps/server/src/ws.ts
+CONFLICT (content): Merge conflict in apps/server/vite.config.ts
+CONFLICT (content): Merge conflict in apps/web/index.html
+CONFLICT (content): Merge conflict in apps/web/package.json
+CONFLICT (content): Merge conflict in apps/web/src/bootstrap.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/branding.logic.ts
+CONFLICT (modify/delete): apps/web/src/branding.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/branding.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/branding.ts
+CONFLICT (content): Merge conflict in apps/web/src/cloud/connectCliAuth.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/cloud/linkEnvironment.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/cloud/linkEnvironment.ts
+CONFLICT (content): Merge conflict in apps/web/src/cloud/publicConfig.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/cloud/publicConfig.ts
+CONFLICT (modify/delete): apps/web/src/cloud/relayClientInstallDialog.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/web/src/cloud/relayClientInstallDialog.ts left in tree.
+CONFLICT (modify/delete): apps/web/src/components/AgentsPanel.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/AgentsPanel.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/AppSidebarLayout.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/BranchToolbar.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/BranchToolbar.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/BranchToolbar.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/BranchToolbarBranchSelector.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/BranchToolbarEnvModeSelector.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/BranchToolbarEnvironmentSelector.tsx
+CONFLICT (modify/delete): apps/web/src/components/ChatMarkdown.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/ChatMarkdown.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/ChatMarkdown.tsx
+CONFLICT (modify/delete): apps/web/src/components/ChatMarkdown.workspace-images.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/ChatMarkdown.workspace-images.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/ChatView.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/ChatView.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/ChatView.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/CommandPalette.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/CommandPalette.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/CommandPalette.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/CommandPaletteContent.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/CommandPaletteResults.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ComposerPromptEditorTiptap.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ConfirmDialogHost.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/CustomSnoozeDialog.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/DiffPanel.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/GitActionsControl.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/GitActionsControl.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/GitActionsControl.tsx
+CONFLICT (modify/delete): apps/web/src/components/LegacySidebar.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/LegacySidebar.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/NoActiveThreadState.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/NoProjectsHero.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ProjectScriptsControl.tsx
+CONFLICT (modify/delete): apps/web/src/components/ProviderUpdateEnvironmentRows.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/ProviderUpdateEnvironmentRows.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/ProviderUpdateLaunchNotification.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/ProviderUpdateLaunchNotification.logic.ts
+CONFLICT (modify/delete): apps/web/src/components/ProviderUpdateLaunchNotification.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/ProviderUpdateLaunchNotification.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/RightPanelSheet.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/RightPanelTabs.test.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/RightPanelTabs.tsx
+CONFLICT (modify/delete): apps/web/src/components/ServerUpdateAction.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/ServerUpdateAction.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/ServerUpdateAction.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/Sidebar.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/Sidebar.logic.ts
+CONFLICT (modify/delete): apps/web/src/components/Sidebar.snooze.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/Sidebar.snooze.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/Sidebar.snooze.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/Sidebar.tsx
+CONFLICT (modify/delete): apps/web/src/components/ThreadNotificationCoordinator.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/ThreadNotificationCoordinator.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/ThreadNotificationCoordinator.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ThreadStatusIndicators.test.ts
+CONFLICT (modify/delete): apps/web/src/components/ThreadStatusIndicators.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/ThreadStatusIndicators.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/ThreadStatusIndicators.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ThreadTerminalDrawer.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/AssistantCitationChip.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/AssistantCitationCommentEditor.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/AssistantCitationSource.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/AssistantSelectionToolbar.tsx
+CONFLICT (modify/delete): apps/web/src/components/chat/ChangedFilesTree.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ChangedFilesTree.test.tsx left in tree.
+CONFLICT (modify/delete): apps/web/src/components/chat/ChangedFilesTree.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ChangedFilesTree.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ChatComposer.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ChatHeader.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/CompactComposerControlsMenu.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ComposerBannerStack.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ComposerCommandMenu.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ComposerFeedback.tsx
+CONFLICT (modify/delete): apps/web/src/components/chat/ComposerPendingApprovalActions.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ComposerPendingApprovalActions.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
+CONFLICT (modify/delete): apps/web/src/components/chat/ComposerPendingApprovalPanel.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ComposerPendingApprovalPanel.test.tsx left in tree.
+CONFLICT (modify/delete): apps/web/src/components/chat/ComposerPendingApprovalPanel.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ComposerPendingApprovalPanel.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx
+CONFLICT (modify/delete): apps/web/src/components/chat/ComposerPlanFollowUpBanner.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ComposerPlanFollowUpBanner.tsx left in tree.
+CONFLICT (modify/delete): apps/web/src/components/chat/ComposerPrimaryActions.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ComposerPrimaryActions.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ComposerPrimaryActions.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ComposerServerUpdateStatus.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ComposerStashBadge.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ComposerStashMenu.tsx
+CONFLICT (modify/delete): apps/web/src/components/chat/ComposerTasksBadge.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ComposerTasksBadge.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ComposerUsageLimits.tsx
+CONFLICT (modify/delete): apps/web/src/components/chat/ContextWindowMeter.logic.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ContextWindowMeter.logic.test.ts left in tree.
+CONFLICT (modify/delete): apps/web/src/components/chat/ContextWindowMeter.logic.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ContextWindowMeter.logic.ts left in tree.
+CONFLICT (modify/delete): apps/web/src/components/chat/ContextWindowMeter.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ContextWindowMeter.test.tsx left in tree.
+CONFLICT (modify/delete): apps/web/src/components/chat/ContextWindowMeter.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ContextWindowMeter.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/DraftHeroHeadline.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ExpandedImageDialog.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/MessageCopyButton.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/MessagesTimeline.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/MessagesTimeline.logic.ts
+CONFLICT (modify/delete): apps/web/src/components/chat/MessagesTimeline.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/MessagesTimeline.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/MessagesTimeline.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ModelListRow.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ModelPickerContent.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ModelPickerSidebar.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/OpenInPicker.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/PanelLayoutControls.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ProposedPlanCard.tsx
+CONFLICT (modify/delete): apps/web/src/components/chat/ProviderModelPicker.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ProviderModelPicker.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ProviderModelPicker.tsx
+CONFLICT (modify/delete): apps/web/src/components/chat/ProviderStatusBanner.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/ProviderStatusBanner.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ProviderStatusBanner.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/SnapShotAttachmentDetails.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/TerminalContextInlineChip.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ThreadErrorBanner.test.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ThreadErrorBanner.tsx
+CONFLICT (modify/delete): apps/web/src/components/chat/TraitsPicker.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/TraitsPicker.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/TraitsPicker.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/WorktreeSetupCard.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/ZoomableImage.tsx
+CONFLICT (modify/delete): apps/web/src/components/chat/agentSpawnSummary.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/agentSpawnSummary.test.ts left in tree.
+CONFLICT (modify/delete): apps/web/src/components/chat/agentSpawnSummary.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/chat/agentSpawnSummary.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/composerAttachmentFiles.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/composerAttachmentFiles.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/externalLinkContextMenu.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/externalLinkContextMenu.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/runtimeModeConfig.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/timelineScrollAnchoring.test.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/timelineScrollAnchoring.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/useAssistantCitationTarget.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/chat/useAutoBalanceUpdateBanner.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/clerk/MobileClientsUserProfilePage.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/clerk/clerkAppearance.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/cloud/ConnectCliAuthSurface.tsx
+CONFLICT (modify/delete): apps/web/src/components/cloud/RelayClientInstallDialog.tsx deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/web/src/components/cloud/RelayClientInstallDialog.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/composerContextPresentation.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/contextChipParts.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/desktop/DesktopAppActivationCoordinator.tsx
+CONFLICT (modify/delete): apps/web/src/components/desktop/SnapShotCoordinator.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/desktop/SnapShotCoordinator.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/desktop/SshPasswordPromptDialog.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/desktopUpdate.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/desktopUpdate.logic.ts
+CONFLICT (modify/delete): apps/web/src/components/desktopUpdate.toast.tsx deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/web/src/components/desktopUpdate.toast.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/device/DeviceHostAvailability.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/device/DeviceLoadingView.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/device/DevicePanel.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/device/DeviceSetup.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/device/DeviceToolsPanel.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/files/FileBrowserPanel.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/onboarding/FirstRunGate.tsx
+CONFLICT (modify/delete): apps/web/src/components/onboarding/WelcomeWizard.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/onboarding/WelcomeWizard.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/preview/PreviewChromeRow.tsx
+CONFLICT (modify/delete): apps/web/src/components/preview/PreviewEmptyState.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/preview/PreviewEmptyState.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/preview/PreviewEmptyState.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/preview/PreviewMoreMenu.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/preview/PreviewPanel.tsx
+CONFLICT (modify/delete): apps/web/src/components/projectScriptEditor.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/projectScriptEditor.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/projectScriptEditor.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/LinkPullRequestDialog.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestActivityUnavailableState.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestChecksPopover.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestCodeTab.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestCommentBody.tsx
+CONFLICT (modify/delete): apps/web/src/components/pullRequest/PullRequestCommentComposer.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/pullRequest/PullRequestCommentComposer.tsx left in tree.
+CONFLICT (modify/delete): apps/web/src/components/pullRequest/PullRequestDetailPanel.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/pullRequest/PullRequestDetailPanel.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestGhosts.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestLabelPicker.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestListEmptyState.tsx
+CONFLICT (modify/delete): apps/web/src/components/pullRequest/PullRequestListFilters.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/pullRequest/PullRequestListFilters.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestListFilters.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestMarkdown.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestMarkdownEditor.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestReactions.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestReviewAnnotation.tsx
+CONFLICT (modify/delete): apps/web/src/components/pullRequest/PullRequestReviewBar.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/pullRequest/PullRequestReviewBar.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestReviewerPicker.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestRow.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestStackHeader.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestStackMenu.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestStackPopover.tsx
+CONFLICT (modify/delete): apps/web/src/components/pullRequest/PullRequestSummaryTab.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/pullRequest/PullRequestSummaryTab.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestSummaryTab.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestThreadLinks.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestTimelineTab.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/PullRequestsUnavailableState.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/ThreadPullRequestsPanel.tsx
+CONFLICT (modify/delete): apps/web/src/components/pullRequest/pullRequestChecks.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/pullRequest/pullRequestChecks.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/pullRequestDetail.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/pullRequestDetail.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/pullRequestIcons.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/pullRequestLinkContextMenu.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/pullRequestList.logic.ts
+CONFLICT (modify/delete): apps/web/src/components/pullRequest/pullRequestPresentation.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/pullRequest/pullRequestPresentation.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/pullRequestPresentation.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/pullRequestStackSnapshot.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/pullRequestStackSnapshot.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/pullRequest/usePullRequestFilesViewed.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/AddProviderInstanceDialog.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/AddProviderInstanceDialog.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/AddUsageLimitSourceDialog.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/BrowserImportWizard.tsx
+CONFLICT (modify/delete): apps/web/src/components/settings/CaptureShortcutConfig.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/CaptureShortcutConfig.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/CaptureShortcutConfig.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ConnectionsSettings.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ConnectionsSettings.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ConnectionsSettings.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/CustomModelEditor.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/DeviceHostEditor.tsx
+CONFLICT (modify/delete): apps/web/src/components/settings/DeviceHostsSettings.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/DeviceHostsSettings.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/DiagnosticsSettings.tsx
+CONFLICT (modify/delete): apps/web/src/components/settings/EnvironmentIconPicker.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/EnvironmentIconPicker.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/EnvironmentIconPicker.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/EnvironmentRow.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ExpandableText.tsx
+CONFLICT (modify/delete): apps/web/src/components/settings/GitHubRoutingSettings.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/GitHubRoutingSettings.test.ts left in tree.
+CONFLICT (modify/delete): apps/web/src/components/settings/GitHubRoutingSettings.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/GitHubRoutingSettings.tsx left in tree.
+CONFLICT (modify/delete): apps/web/src/components/settings/IntegrationsSettings.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/IntegrationsSettings.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/IntegrationsSettings.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/KeybindingsSettings.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/KeybindingsSettings.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/KeybindingsSettings.tsx
+CONFLICT (modify/delete): apps/web/src/components/settings/LoadBalancingSettings.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/LoadBalancingSettings.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/LoadBalancingSettings.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/LocalEnvironmentSetting.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/NotificationSettings.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/OpenSourceLicenses.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/PanelAnimationsPreview.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProcessSignalActions.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProjectActionsList.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProjectActionsSettings.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProjectDefaultsSettings.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProjectSettingsPanel.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProviderAccentColorPicker.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProviderInstanceCard.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProviderInstanceCard.tsx
+CONFLICT (modify/delete): apps/web/src/components/settings/ProviderModelsSection.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/ProviderModelsSection.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProviderModelsSection.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProviderSettingsForm.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProviderSettingsForm.tsx
+CONFLICT (modify/delete): apps/web/src/components/settings/ProviderSettingsPanel.environment.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/ProviderSettingsPanel.environment.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProviderSettingsPanel.tsx
+CONFLICT (modify/delete): apps/web/src/components/settings/ProviderSetupSection.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/ProviderSetupSection.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ProviderSetupSection.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ResourceTelemetryDiagnostics.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SettingInheritance.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SettingInheritance.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SettingsBreadcrumb.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SettingsFontPreviews.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SettingsPanels.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SettingsPanels.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SettingsPanels.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SettingsScopeNotice.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SettingsSidebarNav.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SnapShotSettings.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SnapShotSettings.logic.ts
+CONFLICT (modify/delete): apps/web/src/components/settings/SnapShotSettings.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/SnapShotSettings.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SnapShotSettings.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SnapShotSetupDialog.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SnapShotSetupDialog.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SnapShotSetupDialog.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SourceControlSettings.tsx
+CONFLICT (modify/delete): apps/web/src/components/settings/SourceControlWritingSettings.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/SourceControlWritingSettings.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/SourceControlWritingSettings.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/StorageSettings.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ThemeColorPicker.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ThemeEditorPanel.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ThemeImportDialog.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ThemePreviewCircles.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/ThemeSettings.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/UsageProviderSettings.tsx
+CONFLICT (modify/delete): apps/web/src/components/settings/colorPickers.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/colorPickers.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/customModelEditor.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/customModelEditor.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/pairingUrls.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/providerDriverMeta.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/providerStatus.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/providerStatus.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/settingsLayout.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/settingsSearch.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/settingsSearch.ts
+CONFLICT (modify/delete): apps/web/src/components/settings/useSnapShotShortcutRecorder.test.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/components/settings/useSnapShotShortcutRecorder.test.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/settings/useSnapShotShortcutRecorder.tsx
+CONFLICT (modify/delete): apps/web/src/components/sidebar/DesktopUpdateStatusIcon.tsx deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/web/src/components/sidebar/DesktopUpdateStatusIcon.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/sidebar/SidebarChrome.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/sidebar/SidebarProviderUpdatePill.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/sidebar/SidebarThreadHeader.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/sidebar/SidebarUpdatePill.tsx
+CONFLICT (modify/delete): apps/web/src/components/sidebar/SidebarUpdateReleaseNotes.tsx deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of apps/web/src/components/sidebar/SidebarUpdateReleaseNotes.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/components/threadActionMenu.logic.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/threadActionMenu.logic.ts
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/autocomplete.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/color-picker.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/combobox.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/command.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/dialog.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/menu.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/popover.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/preview-card.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/sheet.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/sidebar.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/toast.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/tooltip.tsx
+CONFLICT (content): Merge conflict in apps/web/src/components/ui/wizard.tsx
+CONFLICT (content): Merge conflict in apps/web/src/composerDraftStore.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/composerDraftStore.ts
+CONFLICT (content): Merge conflict in apps/web/src/composerPlaceholder.ts
+CONFLICT (content): Merge conflict in apps/web/src/confirmDialog.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/confirmDialog.ts
+CONFLICT (modify/delete): apps/web/src/connection/clientMetadata.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/connection/clientMetadata.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/connection/clientMetadata.ts
+CONFLICT (content): Merge conflict in apps/web/src/connection/platform.ts
+CONFLICT (content): Merge conflict in apps/web/src/hooks/useCopyToClipboard.ts
+CONFLICT (content): Merge conflict in apps/web/src/hooks/useSettings.ts
+CONFLICT (content): Merge conflict in apps/web/src/hostedPairing.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/hostedPairing.ts
+CONFLICT (content): Merge conflict in apps/web/src/index.css
+CONFLICT (content): Merge conflict in apps/web/src/lib/attachmentUploadQueue.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/lib/attachmentUploadQueue.ts
+CONFLICT (content): Merge conflict in apps/web/src/lib/bootError.ts
+CONFLICT (modify/delete): apps/web/src/localApi.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/localApi.test.ts left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/rightPanelStore.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/rightPanelStore.ts
+CONFLICT (content): Merge conflict in apps/web/src/routes/__root.tsx
+CONFLICT (content): Merge conflict in apps/web/src/routes/_chat.index.tsx
+CONFLICT (content): Merge conflict in apps/web/src/routes/_chat.pull-requests.tsx
+CONFLICT (content): Merge conflict in apps/web/src/routes/_chat.tsx
+CONFLICT (modify/delete): apps/web/src/routes/settings.providers.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/routes/settings.providers.tsx left in tree.
+CONFLICT (modify/delete): apps/web/src/routes/settings.tsx deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of apps/web/src/routes/settings.tsx left in tree.
+CONFLICT (content): Merge conflict in apps/web/src/routes/welcome.tsx
+CONFLICT (content): Merge conflict in apps/web/src/terminal/ghostty/surface.ts
+CONFLICT (content): Merge conflict in apps/web/src/threadNotifications.ts
+CONFLICT (content): Merge conflict in apps/web/src/timestampFormat.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/timestampFormat.ts
+CONFLICT (content): Merge conflict in apps/web/src/versionSkew.test.ts
+CONFLICT (content): Merge conflict in apps/web/src/versionSkew.ts
+CONFLICT (content): Merge conflict in apps/web/vercel.ts
+CONFLICT (content): Merge conflict in apps/web/vite.config.ts
+CONFLICT (content): Merge conflict in assets/README.md
+CONFLICT (modify/delete): docs/operations/development.md deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of docs/operations/development.md left in tree.
+CONFLICT (content): Merge conflict in docs/user/appearance.md
+CONFLICT (content): Merge conflict in docs/user/background-service.md
+CONFLICT (content): Merge conflict in docs/user/composer.md
+CONFLICT (content): Merge conflict in docs/user/devices.md
+CONFLICT (content): Merge conflict in docs/user/install.md
+CONFLICT (content): Merge conflict in docs/user/mobile-notifications.md
+CONFLICT (content): Merge conflict in docs/user/remote-access.md
+CONFLICT (content): Merge conflict in docs/user/updating.md
+CONFLICT (modify/delete): docs/user/welcome-wizard.md deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of docs/user/welcome-wizard.md left in tree.
+CONFLICT (content): Merge conflict in evals/thread-titles/run.ts
+CONFLICT (content): Merge conflict in native/hyprland-snap-shot/src/ipc.rs
+CONFLICT (content): Merge conflict in packages/client-runtime/package.json
+CONFLICT (content): Merge conflict in packages/client-runtime/src/connection/compatibility.ts
+CONFLICT (content): Merge conflict in packages/client-runtime/src/connection/index.ts
+CONFLICT (content): Merge conflict in packages/client-runtime/src/errors/network.ts
+CONFLICT (content): Merge conflict in packages/client-runtime/src/pullRequestLinkInput.test.ts
+CONFLICT (modify/delete): packages/client-runtime/src/state/pullRequestDiffHttp.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of packages/client-runtime/src/state/pullRequestDiffHttp.test.ts left in tree.
+CONFLICT (content): Merge conflict in packages/client-runtime/src/state/pullRequestDiffHttp.ts
+CONFLICT (modify/delete): packages/client-runtime/src/state/threadReducer.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of packages/client-runtime/src/state/threadReducer.test.ts left in tree.
+CONFLICT (modify/delete): packages/client-runtime/src/state/threadReducer.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of packages/client-runtime/src/state/threadReducer.ts left in tree.
+CONFLICT (modify/delete): packages/client-runtime/src/state/threads-pagination.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of packages/client-runtime/src/state/threads-pagination.test.ts left in tree.
+CONFLICT (content): Merge conflict in packages/client-runtime/src/state/threads.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/environment.test.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/environment.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/environmentHttp.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/index.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/ipc.ts
+CONFLICT (modify/delete): packages/contracts/src/orchestration.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of packages/contracts/src/orchestration.test.ts left in tree.
+CONFLICT (modify/delete): packages/contracts/src/orchestration.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of packages/contracts/src/orchestration.ts left in tree.
+CONFLICT (content): Merge conflict in packages/contracts/src/provider.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/pullRequest.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/rpc.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/settings.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/t3ProjectFile.ts
+CONFLICT (content): Merge conflict in packages/shared/package.json
+CONFLICT (content): Merge conflict in packages/shared/src/cliRelease.test.ts
+CONFLICT (content): Merge conflict in packages/shared/src/cliRelease.ts
+CONFLICT (content): Merge conflict in packages/shared/src/connectAuth.ts
+CONFLICT (content): Merge conflict in packages/shared/src/devHome.ts
+CONFLICT (modify/delete): packages/shared/src/hostProcess.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of packages/shared/src/hostProcess.ts left in tree.
+CONFLICT (modify/delete): packages/shared/src/legacyCliLauncher.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of packages/shared/src/legacyCliLauncher.test.ts left in tree.
+CONFLICT (modify/delete): packages/shared/src/legacyCliLauncher.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of packages/shared/src/legacyCliLauncher.ts left in tree.
+CONFLICT (content): Merge conflict in packages/shared/src/t3ProjectFile.test.ts
+CONFLICT (content): Merge conflict in packages/shared/src/t3ProjectFile.ts
+CONFLICT (modify/delete): packages/ssh/src/runnerProcess.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of packages/ssh/src/runnerProcess.test.ts left in tree.
+CONFLICT (content): Merge conflict in packages/ssh/src/tunnel.test.ts
+CONFLICT (content): Merge conflict in packages/ssh/src/tunnel.ts
+CONFLICT (content): Merge conflict in packaging/aur/README.md
+CONFLICT (content): Merge conflict in packaging/aur/scripts/release.sh
+CONFLICT (content): Merge conflict in packaging/aur/t3code-bin/PKGBUILD
+CONFLICT (content): Merge conflict in packaging/aur/t3code-nightly-bin/PKGBUILD
+CONFLICT (content): Merge conflict in pnpm-lock.yaml
+CONFLICT (content): Merge conflict in scripts/build-cli-archive.ts
+CONFLICT (content): Merge conflict in scripts/build-desktop-artifact.test.ts
+CONFLICT (content): Merge conflict in scripts/build-desktop-artifact.ts
+CONFLICT (modify/delete): scripts/build-npm-platform-packages.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of scripts/build-npm-platform-packages.test.ts left in tree.
+CONFLICT (modify/delete): scripts/build-npm-platform-packages.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of scripts/build-npm-platform-packages.ts left in tree.
+CONFLICT (content): Merge conflict in scripts/dev-runner.test.ts
+CONFLICT (content): Merge conflict in scripts/dev-runner.ts
+CONFLICT (content): Merge conflict in scripts/install.ps1
+CONFLICT (content): Merge conflict in scripts/install.sh
+CONFLICT (content): Merge conflict in scripts/install.test.ts
+CONFLICT (content): Merge conflict in scripts/lib/public-config.test.ts
+CONFLICT (content): Merge conflict in scripts/lib/public-config.ts
+CONFLICT (content): Merge conflict in scripts/mobile-native-client.ts
+CONFLICT (content): Merge conflict in scripts/mobile-showcase.ts
+CONFLICT (modify/delete): scripts/notify-discord-release.test.ts deleted in refs/weavra/cr-app and modified in v0.1.14.  Version v0.1.14 of scripts/notify-discord-release.test.ts left in tree.
+CONFLICT (content): Merge conflict in scripts/notify-discord-release.ts
+CONFLICT (modify/delete): scripts/resolve-nightly-release.test.ts deleted in v0.1.14 and modified in refs/weavra/cr-app.  Version refs/weavra/cr-app of scripts/resolve-nightly-release.test.ts left in tree.
+CONFLICT (content): Merge conflict in scripts/smoke-cli-archive.ts

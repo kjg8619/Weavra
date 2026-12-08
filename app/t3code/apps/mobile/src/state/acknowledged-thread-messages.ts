@@ -1,51 +1,74 @@
-import { Atom } from "effect/unstable/reactivity";
-import type { MessageId, ScopedThreadRef } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { Atom } from "effect/reactivity";
+import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
-import { threadOutboxIdentity, type QueuedThreadMessage } from "./thread-outbox-model";
+import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
+import type { AcknowledgedThreadMessage, QueuedThreadMessage } from "./thread-outbox-model";
+import { environmentThreadDetails } from "./threads";
 
-// A command acknowledgment can precede its message in the subscribed timeline.
-// Keep the visible row until that projection arrives, independently of outbox cleanup.
-export const acknowledgedThreadMessagesAtom = Atom.make<ReadonlyArray<QueuedThreadMessage>>(
+// Keep acknowledged rows until the thread catches up; command receipts can precede messages.
+export const acknowledgedThreadMessagesAtom = Atom.make<ReadonlyArray<AcknowledgedThreadMessage>>(
   [],
 ).pipe(Atom.keepAlive);
 
-export function retainAcknowledgedThreadMessage(message: QueuedThreadMessage) {
+// Peeks at a thread only when something already has it in the registry: reading
+// it through the registry would open a snapshot load and a live stream of its own.
+function isEchoedInMountedThread(message: AcknowledgedThreadMessage): boolean {
+  const stateAtom = environmentThreadDetails.stateAtom({
+    environmentId: message.environmentId,
+    threadId: message.threadId,
+  });
+  const node = appAtomRegistry.getNodes().get(stateAtom);
+  if (node === undefined) return false;
+  const loaded: Option.Option<Atom.Type<typeof stateAtom>> = node.valueOption();
+  return Option.match(loaded, {
+    onNone: () => false,
+    onSome: (thread) =>
+      threadHasCaughtUpTo(message, {
+        sequence: thread.sequence,
+        messages: Option.getOrUndefined(thread.data)?.messages,
+      }),
+  });
+}
+
+function writeAcknowledgedThreadMessages(
+  update: (
+    current: ReadonlyArray<AcknowledgedThreadMessage>,
+  ) => ReadonlyArray<AcknowledgedThreadMessage>,
+) {
   const current = appAtomRegistry.get(acknowledgedThreadMessagesAtom);
-  const identity = threadOutboxIdentity(message);
-  appAtomRegistry.set(
-    acknowledgedThreadMessagesAtom,
-    current.some(
-      (entry) => threadOutboxIdentity(entry) === identity && entry.commandId === message.commandId,
-    )
+  const next = update(current).filter((entry) => !isEchoedInMountedThread(entry));
+  if (next.length === current.length && next.every((entry, index) => entry === current[index])) {
+    return;
+  }
+  appAtomRegistry.set(acknowledgedThreadMessagesAtom, next);
+}
+
+export function retainAcknowledgedThreadMessage(message: AcknowledgedThreadMessage) {
+  writeAcknowledgedThreadMessages((current) =>
+    current.some((entry) => entry.messageId === message.messageId)
       ? current
       : [...current, message],
   );
 }
 
-export function forgetAcknowledgedThreadMessage(message: QueuedThreadMessage) {
-  const current = appAtomRegistry.get(acknowledgedThreadMessagesAtom);
-  const identity = threadOutboxIdentity(message);
-  appAtomRegistry.set(
-    acknowledgedThreadMessagesAtom,
+// A bounded window later pages the message out and a remount restarts at sequence 0, so
+// rows must leave as soon as their thread has caught up, not at the next write.
+export function pruneCaughtUpAcknowledgedThreadMessages(
+  threadKey: string,
+  thread: Parameters<typeof threadHasCaughtUpTo>[1],
+) {
+  writeAcknowledgedThreadMessages((current) =>
     current.filter(
-      (entry) => threadOutboxIdentity(entry) !== identity || entry.commandId !== message.commandId,
+      (entry) =>
+        scopedThreadKey(entry.environmentId, entry.threadId) !== threadKey ||
+        !threadHasCaughtUpTo(entry, thread),
     ),
   );
 }
 
-export function forgetAcknowledgedThreadEchoes(input: {
-  readonly scope: ScopedThreadRef;
-  readonly messageIds: ReadonlySet<MessageId>;
-}) {
-  const current = appAtomRegistry.get(acknowledgedThreadMessagesAtom);
-  const echoed = (message: QueuedThreadMessage) =>
-    message.environmentId === input.scope.environmentId &&
-    message.threadId === input.scope.threadId &&
-    input.messageIds.has(message.messageId);
-  if (current.some(echoed)) {
-    appAtomRegistry.set(
-      acknowledgedThreadMessagesAtom,
-      current.filter((message) => !echoed(message)),
-    );
-  }
+export function forgetAcknowledgedThreadMessage(message: QueuedThreadMessage) {
+  writeAcknowledgedThreadMessages((current) =>
+    current.filter((entry) => entry.messageId !== message.messageId),
+  );
 }

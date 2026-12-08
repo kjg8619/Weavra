@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkerTools, WORKER_FILE_TOOLS } from "../src/agent-tools.ts";
 import { capabilityJson } from "../src/capability-catalog.ts";
@@ -318,7 +318,7 @@ async function tools(value: AgentExecutionRequest = request(), mutation: "compat
 async function call(name: string, params: Record<string, unknown>, id = "call") {
 	const tool = worker.tools.find((candidate) => candidate.name === name);
 	if (!tool) throw new Error(`Tool unavailable: ${name}`);
-	const result = await tool.execute(id, params, new AbortController().signal, undefined, {} as ExtensionContext);
+	const result = await tool.execute(id, params, new AbortController().signal, undefined, {} as ExtensionToolContext);
 	return result.content
 		.filter((part) => part.type === "text")
 		.map((part) => part.text)
@@ -612,7 +612,7 @@ describe("COMPLEX R3 deletion tool", () => {
 				{ path: "src/obsolete.ts" },
 				new AbortController().signal,
 				undefined,
-				{} as ExtensionContext,
+				{} as ExtensionToolContext,
 			),
 		).rejects.toThrow("OWNERSHIP_CONFLICT");
 		expect(onApprovalRequested).not.toHaveBeenCalled();
@@ -640,7 +640,13 @@ describe("COMPLEX R3 deletion tool", () => {
 		});
 		await firstTools.tools
 			.find((tool) => tool.name === "runtime_delete")!
-			.execute("d", { path: "src/obsolete.ts" }, new AbortController().signal, undefined, {} as ExtensionContext);
+			.execute(
+				"d",
+				{ path: "src/obsolete.ts" },
+				new AbortController().signal,
+				undefined,
+				{} as ExtensionToolContext,
+			);
 		expect(existsSync(join(cwd, "src/obsolete.ts"))).toBe(false);
 		expect(onApprovalRequested).toHaveBeenCalledOnce();
 		expect(onApprovalRequested.mock.calls[0][0].complexContext).toEqual(taskContext(plan, "CT-001", 1));

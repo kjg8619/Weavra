@@ -1,30 +1,39 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type { TelemetryOwner } from "./Identify.ts";
 
-/** Product events remain local. Weavra has no hosted analytics destination. */
 export class AnalyticsService extends Context.Service<
   AnalyticsService,
   {
+    /** Whether the event was queued to send; false when telemetry is off. */
     readonly record: (
       event: string,
       properties?: Readonly<Record<string, unknown>>,
-    ) => Effect.Effect<void>;
-    readonly flush: Effect.Effect<void>;
-  }
->()("t3/telemetry/AnalyticsService") {
-  static readonly layerTest = Layer.succeed(
-    AnalyticsService,
-    AnalyticsService.of({ record: () => Effect.void, flush: Effect.void }),
-  );
-}
+      options?: { readonly anonymous?: boolean },
+    ) => Effect.Effect<boolean>;
 
+    readonly flush: Effect.Effect<void>;
+
+    /**
+     * Records `install.owner_observed` for each owner of this install that the
+     * server read itself or a connecting client reported. Each owner is sent once
+     * per server process, so reconnects and repeated reads are free.
+     */
+    readonly recordOwners: (
+      owners: ReadonlyArray<TelemetryOwner>,
+      observedBy: "server" | "client",
+    ) => Effect.Effect<void>;
+  }
+>()("t3/telemetry/AnalyticsService") {}
+
+// No product analytics tenant exists. In particular, do not open a transport or create an install ID.
 export const make = Effect.succeed(
   AnalyticsService.of({
-    record: (event, properties) => Effect.logDebug("Product event", { event, properties }),
+    record: Effect.fn("AnalyticsService.record")(() => Effect.succeed(false)),
+    recordOwners: Effect.fn("AnalyticsService.recordOwners")(() => Effect.void),
     flush: Effect.void,
   }),
 );
 
 export const layer = Layer.effect(AnalyticsService, make);
-export const layerTest = AnalyticsService.layerTest;

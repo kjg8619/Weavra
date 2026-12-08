@@ -12,7 +12,15 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { type Context, fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	fauxAssistantMessage,
+	fauxThinking,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+} from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PiAgentExecutor } from "../../../company-runtime/src/agent-runner.ts";
 import { parseRuntimeConfig, type RuntimeConfig } from "../../../company-runtime/src/config.ts";
@@ -84,7 +92,7 @@ function review(result: Review["result"] = "PASS") {
 			true,
 		);
 		expect(request.verification.changedFiles).toEqual(["src/app.js"]);
-		expect(context.tools?.map((tool) => tool.name)).toEqual([
+		expect(getCurrentTools(context.messages).map((tool) => tool.name)).toEqual([
 			"runtime_read",
 			"runtime_search",
 			"runtime_list_files",
@@ -609,7 +617,7 @@ describe("S4 STANDARD vertical slice: real Git/checks and independent faux SDK s
 					registerCommand: (name, command) => {
 						commands.set(name, command);
 					},
-					on: (event: string, handler: unknown) => {
+					on: ((event: string, handler: unknown) => {
 						handlers.set(
 							event,
 							handler as (
@@ -617,7 +625,7 @@ describe("S4 STANDARD vertical slice: real Git/checks and independent faux SDK s
 								context: ExtensionCommandContext,
 							) => Promise<unknown>,
 						);
-					},
+					}) as unknown as ExtensionAPI["on"],
 				},
 				{ agentDir, createModels: async () => harness.session.modelRuntime },
 			);
@@ -730,7 +738,7 @@ describe("default-on Developer advisory checks: real verifier process, no eviden
 		let systemPrompt = "";
 		harness.setResponses([
 			(context) => {
-				systemPrompt = context.systemPrompt ?? "";
+				systemPrompt = getCurrentSystemPrompt(context.messages) ?? "";
 				return requestCheck();
 			},
 			(context) => {

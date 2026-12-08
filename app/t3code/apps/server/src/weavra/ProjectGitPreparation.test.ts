@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -5,7 +6,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { vi } from "vite-plus/test";
 import * as ProcessRunner from "../processRunner.ts";
 import { prepareProjectGit } from "./ProjectGitPreparation.ts";
 
@@ -24,7 +24,7 @@ const fixture = Effect.fn("gitPreparationTest.fixture")(function* () {
       cwd: project,
       args: ["--no-optional-locks", ...args],
       env: {
-        PATH: process.env.PATH,
+        PATH: (yield* HostProcess.Environment).PATH,
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_COUNT: "0",
@@ -165,8 +165,9 @@ it.effect("refuses unproven existing metadata without reinitializing or removing
   }).pipe(Effect.scoped, Effect.provide(services)),
 );
 
-for (const kind of ["symlink", "hardlink"] as const)
-  it.effect("refuses " + kind + " without publication or source changes", () =>
+it.effect.each(["symlink", "hardlink"] as const)(
+  "refuses %s without publication or source changes",
+  (kind) =>
     Effect.gen(function* () {
       const f = yield* fixture();
       const outside = f.path.join(f.base, "outside.txt");
@@ -178,7 +179,7 @@ for (const kind of ["symlink", "hardlink"] as const)
       assert.equal(yield* f.fs.readFileString(outside), "source fixture");
       assert.deepStrictEqual(yield* f.temporary, []);
     }).pipe(Effect.scoped, Effect.provide(services)),
-  );
+);
 
 it.effect("bounds oversized candidates before publication", () =>
   Effect.gen(function* () {
@@ -237,13 +238,15 @@ it.effect("keeps the folder non-Git after a private commit failure and permits a
         ",args,{env:process.env,stdio:'inherit'});process.exit(r.status??1);\n",
       { mode: 0o700 },
     );
-    yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
-    vi.stubEnv("PATH", bin + ":" + process.env.PATH);
-    assert.equal((yield* prepareProjectGit(f.project).pipe(Effect.flip)).code, "UNAVAILABLE");
+    const env = yield* HostProcess.Environment;
+    const failed = yield* prepareProjectGit(f.project).pipe(
+      Effect.provideService(HostProcess.Environment, { ...env, PATH: bin + ":" + env.PATH }),
+      Effect.flip,
+    );
+    assert.equal(failed.code, "UNAVAILABLE");
     assert.isFalse(yield* f.fs.exists(f.path.join(f.project, ".git")));
     assert.deepStrictEqual(yield* f.temporary, []);
     assert.equal(yield* f.fs.readFileString(f.path.join(f.project, "source.txt")), "fixture");
-    vi.unstubAllEnvs();
     assert.equal((yield* prepareProjectGit(f.project)).kind, "created");
     assert.equal((yield* f.git("rev-list", "--count", "HEAD")).trim(), "1");
   }).pipe(Effect.scoped, Effect.provide(services)),

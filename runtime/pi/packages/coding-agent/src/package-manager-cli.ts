@@ -1,13 +1,14 @@
 import { join } from "node:path";
+import { ModelsError } from "@earendil-works/pi-ai";
 import chalk from "chalk";
 import { selectConfig } from "./cli/config-selector.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
 import { APP_NAME, CONFIG_DIR_NAME, getAgentDir } from "./config.ts";
 import type { InlineExtension } from "./core/extensions/types.ts";
 import { ModelRuntime } from "./core/model-runtime.ts";
-import { DefaultPackageManager } from "./core/package-manager.ts";
+import { DefaultPackageManager, isOfflineModeEnabled } from "./core/package-manager.ts";
 import { type AppMode, resolveProjectTrusted } from "./core/project-trust.ts";
-import { DefaultResourceLoader } from "./core/resource-loader.ts";
+import { DefaultResourceLoader, formatPackageInstallWarning, isBuiltinExtension } from "./core/resource-loader.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
 
@@ -19,6 +20,7 @@ interface PackageCommandOptions {
 	command: PackageCommand;
 	source?: string;
 	updateTarget?: UpdateTarget;
+	showExtensionsSkippedNote: boolean;
 	local: boolean;
 	force: boolean;
 	projectTrustOverride?: boolean;
@@ -275,6 +277,7 @@ function parsePackageCommand(args: string[]): PackageCommandOptions | undefined 
 	}
 
 	let updateTarget: UpdateTarget | undefined;
+	let showExtensionsSkippedNote = false;
 	if (command === "update") {
 		if (allFlag && (selfFlag || extensionsFlag || modelsFlag || extensionFlagSource)) {
 			conflictingOptions =
@@ -325,6 +328,7 @@ function parsePackageCommand(args: string[]): PackageCommandOptions | undefined 
 			updateTarget = { type: "extensions" };
 		} else {
 			updateTarget = { type: "self" };
+			showExtensionsSkippedNote = true;
 		}
 	}
 
@@ -332,6 +336,7 @@ function parsePackageCommand(args: string[]): PackageCommandOptions | undefined 
 		command,
 		source,
 		updateTarget,
+		showExtensionsSkippedNote,
 		local,
 		force,
 		projectTrustOverride,
@@ -372,9 +377,21 @@ async function refreshModelCatalogs(agentDir: string): Promise<void> {
 		if (result.aborted) {
 			throw new Error("Model catalog refresh timed out.");
 		}
-		if (result.errors.size > 0) {
-			const details = Array.from(result.errors, ([provider, error]) => `${provider}: ${error.message}`).join("; ");
-			throw new Error(`Could not refresh model catalogs: ${details}`);
+		const failures: string[] = [];
+		for (const [provider, error] of result.errors) {
+			// A stale login only affects that provider's catalog; the others are still worth refreshing.
+			if (error instanceof ModelsError && error.code === "oauth") {
+				console.warn(
+					chalk.yellow(
+						`Warning: skipped model catalog for ${provider}: ${error.message}\nLog in again with \`${APP_NAME} auth login ${provider}\` to refresh it.`,
+					),
+				);
+			} else {
+				failures.push(`${provider}: ${error.message}`);
+			}
+		}
+		if (failures.length > 0) {
+			throw new Error(`Could not refresh model catalogs: ${failures.join("; ")}`);
 		}
 	} finally {
 		clearTimeout(timeout);
@@ -500,15 +517,27 @@ export async function handleConfigCommand(
 		return true;
 	}
 	reportSettingsErrors(settingsManager, "config command");
+	const builtinExtensions = (runtimeOptions.extensionFactories ?? [])
+		.filter(isBuiltinExtension)
+		.map((input) => input.name);
 	const globalSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 	const globalResolvedPaths = await new DefaultPackageManager({
 		cwd,
 		agentDir,
 		settingsManager: globalSettingsManager,
+		builtinExtensions,
 	}).resolve();
 	const projectResolvedPaths = settingsManager.isProjectTrusted()
-		? await new DefaultPackageManager({ cwd, agentDir, settingsManager }).resolve()
+		? await new DefaultPackageManager({ cwd, agentDir, settingsManager, builtinExtensions }).resolve()
 		: globalResolvedPaths;
+	const installWarnings = new Set(
+		[...(globalResolvedPaths.installFailures ?? []), ...(projectResolvedPaths.installFailures ?? [])].map(
+			formatPackageInstallWarning,
+		),
+	);
+	for (const warning of installWarnings) {
+		console.error(chalk.yellow(`Warning: ${warning}`));
+	}
 
 	await selectConfig({
 		resolvedPaths: { global: globalResolvedPaths, project: projectResolvedPaths },
@@ -536,6 +565,20 @@ export async function handlePackageCommand(
 		return true;
 	}
 
+	if (
+		options.command === "update" &&
+		(options.updateTarget === undefined ||
+			options.updateTarget.type === "self" ||
+			options.updateTarget.type === "all")
+	) {
+		console.error(
+			"Weavra development does not support self-update. Update and rebuild the source checkout that provides this installation.",
+		);
+		console.error(`Use "${APP_NAME} update --extensions" to update explicitly installed extension packages.`);
+		process.exitCode = 1;
+		return true;
+	}
+
 	if (options.invalidOption) {
 		console.error(chalk.red(`Unknown option ${options.invalidOption} for "${options.command}".`));
 		console.error(chalk.dim(`Use "${APP_NAME} --help" or "${getPackageCommandUsage(options.command)}".`));
@@ -560,18 +603,6 @@ export async function handlePackageCommand(
 	if (options.conflictingOptions) {
 		console.error(chalk.red(options.conflictingOptions));
 		console.error(chalk.dim(`Usage: ${getPackageCommandUsage(options.command)}`));
-		process.exitCode = 1;
-		return true;
-	}
-
-	if (
-		options.command === "update" &&
-		(options.updateTarget?.type === "self" || options.updateTarget?.type === "all")
-	) {
-		console.error(
-			"Weavra development does not support self-update. Update and rebuild the source checkout that provides this installation.",
-		);
-		console.error(`Use "${APP_NAME} update --extensions" to update explicitly installed extension packages.`);
 		process.exitCode = 1;
 		return true;
 	}
@@ -615,9 +646,18 @@ export async function handlePackageCommand(
 
 	const packageManager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
 
+	// Update result events describe a changed package, e.g. "npm:foo 1.2.0 -> 1.3.0".
+	const updatedPackages: string[] = [];
+	// Progress messages are warnings, e.g. npm reinstalled the old version from stale registry metadata.
+	let warningCount = 0;
 	packageManager.setProgressCallback((event) => {
-		if (event.type === "start") {
+		if (event.type === "result" && event.action === "update" && event.message) {
+			updatedPackages.push(event.message);
+		} else if (event.type === "start") {
 			process.stdout.write(chalk.dim(`${event.message}\n`));
+		} else if (event.type === "progress" && event.message) {
+			warningCount++;
+			process.stdout.write(chalk.yellow(`${event.message}\n`));
 		}
 	});
 
@@ -680,8 +720,32 @@ export async function handlePackageCommand(
 				if (target?.type !== "extensions") {
 					throw new Error("An explicit extension update target is required.");
 				}
-				await packageManager.update(target.source);
-				console.log(chalk.green(target.source ? `Updated ${target.source}` : "Updated packages"));
+				const updateSource = target.source;
+				await packageManager.update(updateSource);
+				// Only claim "up to date" when the update actually checked and nothing warned.
+				if (isOfflineModeEnabled()) {
+					console.log(chalk.yellow("Skipped package updates (offline mode)"));
+				} else if (updatedPackages.length === 0 && warningCount > 0) {
+					console.log(
+						chalk.yellow(
+							updateSource
+								? `${updateSource} was not updated, see the warnings above`
+								: "No packages were updated, see the warnings above",
+						),
+					);
+				} else if (updatedPackages.length === 0) {
+					console.log(
+						chalk.green(
+							updateSource ? `${updateSource} is already up to date` : "Packages are already up to date",
+						),
+					);
+				} else {
+					const count = updatedPackages.length;
+					console.log(chalk.green(`Updated ${count} package${count === 1 ? "" : "s"}:`));
+					for (const message of updatedPackages) {
+						console.log(`  ${message}`);
+					}
+				}
 				return true;
 			}
 		}

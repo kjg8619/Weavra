@@ -16,7 +16,7 @@ import {
   WEAVRA_CONTROL_MAX_REQUEST_BYTES,
   WEAVRA_CONTROL_MAX_RESPONSE_BYTES,
 } from "@t3tools/contracts";
-import { HostProcessEnvironment } from "@t3tools/shared/hostProcess";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -32,8 +32,8 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/unstable/process";
-import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { subscribeBeforeSnapshotWithoutMutex } from "../utils/subscribeBeforeSnapshot.ts";
 import { complexPreviewConsistent, complexStateConsistent } from "./ComplexProjection.ts";
 import { type ControlTransport, openControlTransport } from "./ControlTransport.ts";
@@ -164,12 +164,12 @@ function consistent(
 }
 
 /** Server lifetime owns execution transports. Subscriptions only observe and never release an owner. */
-export const make = Effect.fn("weavra.runtimeController.make")(function* () {
-  const query = yield* ProjectionSnapshotQuery;
+const make = Effect.fn("weavra.runtimeController.make")(function* () {
+  const query = yield* ProjectStore.ProjectStoreV2;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const environment = yield* HostProcessEnvironment;
+  const environment = yield* HostProcess.Environment;
   const ownership = yield* WorkspaceExecutionOwnership;
   const serviceScope = yield* Scope.Scope;
   const mutex = yield* Semaphore.make(1);
@@ -200,7 +200,7 @@ export const make = Effect.fn("weavra.runtimeController.make")(function* () {
   }
   const projectRoot = Effect.fn("weavra.controlProjectRoot")(function* (projectId: ProjectId) {
     const project = yield* query
-      .getProjectShellById(projectId)
+      .getShell(projectId)
       .pipe(
         Effect.mapError(() => new WeavraControlTransportError({ code: "PROJECT_UNAVAILABLE" })),
       );
@@ -227,10 +227,9 @@ export const make = Effect.fn("weavra.runtimeController.make")(function* () {
     threadId?: ThreadId,
   ) {
     if (threadId === undefined) return yield* projectRoot(projectId);
-    const selected = yield* ownership.resolveTarget(threadId).pipe(
-      Effect.provideService(ProjectionSnapshotQuery, query),
-      Effect.mapError(() => new WeavraControlTransportError({ code: "PROJECT_CHANGED" })),
-    );
+    const selected = yield* ownership
+      .resolveTarget(threadId)
+      .pipe(Effect.mapError(() => new WeavraControlTransportError({ code: "PROJECT_CHANGED" })));
     const previous = threadSelections.get(threadId);
     if (
       selected.projectId !== projectId ||
@@ -640,165 +639,169 @@ export const make = Effect.fn("weavra.runtimeController.make")(function* () {
       const bridge = entry.bridge;
       const refresh = entry.refresh;
       entry.pending++;
-      const operation = (task: WeavraTask | undefined) =>
-        Effect.gen(function* () {
-          yield* validate(entry);
-          if ((yield* targetRoot(input.projectId, threadId)) !== root)
-            return yield* new WeavraControlTransportError({ code: "PROJECT_CHANGED" });
-          let runtimeOperation: RuntimeOperation | undefined;
-          if (input.request.type === "workflow.confirm" && task === undefined) {
-            let admissionLock = runtimeAdmissionLocks.get(root);
-            if (!admissionLock) {
-              admissionLock = Semaphore.makeUnsafe(1);
-              runtimeAdmissionLocks.set(root, admissionLock);
-            }
-            const confirmation = { ...input.request };
-            runtimeOperation = yield* admissionLock.withPermits(1)(
-              Effect.gen(function* () {
-                // Runtime still checks the fingerprint and owns the replay response.
+      const operation = Effect.fn("weavra.controlCommand.exchange")(function* (
+        task: WeavraTask | undefined,
+      ) {
+        yield* validate(entry);
+        if ((yield* targetRoot(input.projectId, threadId)) !== root)
+          return yield* new WeavraControlTransportError({ code: "PROJECT_CHANGED" });
+        if (
+          task === undefined &&
+          input.request.type === "workflow.confirm" &&
+          entry.latest.state?.preview?.taskBinding !== undefined
+        )
+          return yield* new WeavraControlTransportError({ code: "STATE_UNAVAILABLE" });
+        let runtimeOperation: RuntimeOperation | undefined;
+        if (input.request.type === "workflow.confirm" && task === undefined) {
+          let admissionLock = runtimeAdmissionLocks.get(root);
+          if (!admissionLock) {
+            admissionLock = Semaphore.makeUnsafe(1);
+            runtimeAdmissionLocks.set(root, admissionLock);
+          }
+          const confirmation = { ...input.request };
+          runtimeOperation = yield* admissionLock.withPermits(1)(
+            Effect.gen(function* () {
+              // Runtime still checks the fingerprint and owns the replay response.
+              if (
+                completedConfirmations.has(
+                  confirmationKey(root, capabilities.ownerId, confirmation),
+                )
+              )
+                return undefined;
+              const existing = runtimeOperations.get(root);
+              if (existing) {
+                // Runtime owns duplicate/conflicting-payload decisions for an
+                // acknowledged request. Its replay must not rebind the lease.
                 if (
-                  completedConfirmations.has(
-                    confirmationKey(root, capabilities.ownerId, confirmation),
-                  )
+                  existing.outcome === "accepted" &&
+                  existing.settled &&
+                  existing.ownerId === capabilities.ownerId &&
+                  existing.confirmation.ownerId === confirmation.ownerId &&
+                  existing.confirmation.id === confirmation.id &&
+                  existing.confirmation.expectedProjectRevision ===
+                    confirmation.expectedProjectRevision
                 )
                   return undefined;
-                const existing = runtimeOperations.get(root);
-                if (existing) {
-                  // Runtime owns duplicate/conflicting-payload decisions for an
-                  // acknowledged request. Its replay must not rebind the lease.
-                  if (
-                    existing.outcome === "accepted" &&
-                    existing.settled &&
-                    existing.ownerId === capabilities.ownerId &&
-                    existing.confirmation.ownerId === confirmation.ownerId &&
-                    existing.confirmation.id === confirmation.id &&
-                    existing.confirmation.expectedProjectRevision ===
-                      confirmation.expectedProjectRevision
-                  )
-                    return undefined;
-                  return yield* new WeavraControlTransportError({ code: "STATE_UNAVAILABLE" });
-                }
-                const token = yield* ownership
-                  .acquireIndependent({ cwd: root, kind: "control" })
-                  .pipe(
-                    Effect.mapError(
-                      () => new WeavraControlTransportError({ code: "STATE_UNAVAILABLE" }),
-                    ),
-                  );
-                const admitted: RuntimeOperation = {
-                  token,
-                  ownerId: capabilities.ownerId,
-                  confirmation,
-                  previousRunId: entry.latest.state?.snapshot.status.run?.runId ?? null,
-                  previousOwnedRunId: entry.latest.state?.ownedRunId ?? null,
-                  outcome: "unacknowledged",
-                  runId: null,
-                  settled: false,
-                };
-                runtimeOperations.set(root, admitted);
-                return admitted;
-              }).pipe(Effect.uninterruptible),
-            );
-          }
-          // From here on this Host may report planner state (§7.3), even if the reply is lost.
-          if (input.request.type === "planner.start") entry.plannerStartedOn = bridge;
-          const response = yield* bridge.exchange(input.request).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (runtimeOperation) runtimeOperation.settled = true;
-              }),
-            ),
+                return yield* new WeavraControlTransportError({ code: "STATE_UNAVAILABLE" });
+              }
+              const token = yield* ownership
+                .acquireIndependent({ cwd: root, kind: "control" })
+                .pipe(
+                  Effect.mapError(
+                    () => new WeavraControlTransportError({ code: "STATE_UNAVAILABLE" }),
+                  ),
+                );
+              const admitted: RuntimeOperation = {
+                token,
+                ownerId: capabilities.ownerId,
+                confirmation,
+                previousRunId: entry.latest.state?.snapshot.status.run?.runId ?? null,
+                previousOwnedRunId: entry.latest.state?.ownedRunId ?? null,
+                outcome: "unacknowledged",
+                runId: null,
+                settled: false,
+              };
+              runtimeOperations.set(root, admitted);
+              return admitted;
+            }).pipe(Effect.uninterruptible),
           );
-          yield* validate(entry);
-          if ((yield* targetRoot(input.projectId, threadId)) !== root)
-            return yield* new WeavraControlTransportError({ code: "PROJECT_CHANGED" });
+        }
+        // From here on this Host may report planner state (§7.3), even if the reply is lost.
+        if (input.request.type === "planner.start") entry.plannerStartedOn = bridge;
+        const response = yield* bridge.exchange(input.request).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (runtimeOperation) runtimeOperation.settled = true;
+            }),
+          ),
+        );
+        yield* validate(entry);
+        if ((yield* targetRoot(input.projectId, threadId)) !== root)
+          return yield* new WeavraControlTransportError({ code: "PROJECT_CHANGED" });
+        if (
+          response.ownerId !== entry.latest.capabilities?.ownerId ||
+          (input.request.type === "workflow.recover" &&
+            (entry.bridge !== bridge ||
+              response.id !== input.request.id ||
+              response.command !== input.request.type))
+        )
+          return yield* new WeavraControlTransportError({ code: "INVALID_PAYLOAD" });
+        if (response.success) {
+          const request = input.request;
+          const data = response.data;
+          const valid =
+            request.type === "workflow.recover"
+              ? data.kind === "task-recovery" &&
+                data.receipt.executionId === request.metadata.binding.executionId &&
+                (data.receipt.status === "UNKNOWN"
+                  ? data.disposition === "NOT_RECOVERED" && data.cleanup === "UNCONFIRMED"
+                  : sameTaskMetadata(data.receipt.admission.metadata, request.metadata)) &&
+                (data.disposition === "NOT_RECOVERED" ||
+                  (data.receipt.status === "FOUND" &&
+                    (data.cleanup === "CONFIRMED"
+                      ? ["NOT_STARTED", "CONFIRMED"].includes(data.receipt.admission.cleanup ?? "")
+                      : data.receipt.admission.cleanup === "UNCONFIRMED")))
+              : request.type === "workflow.prepare"
+                ? data.kind === "prepared" &&
+                  data.preview.ownerId === request.ownerId &&
+                  data.preview.projectRevision === request.expectedProjectRevision &&
+                  // COMPLEX requires the draft, and a draft is never silently downgraded.
+                  (data.preview.workflow === "COMPLEX") === (request.complexDraft !== undefined) &&
+                  complexPreviewConsistent(data.preview, capabilities.complexContractVersion)
+                : request.type === "browser.inspect"
+                  ? data.kind === "browser-state"
+                  : request.type === "browser.prepare"
+                    ? data.kind === "browser-prepared" &&
+                      data.preview.ownerId === request.ownerId &&
+                      data.preview.projectRevision === request.expectedProjectRevision &&
+                      data.preview.candidate.candidateId === request.registration.candidateId &&
+                      data.preview.candidate.candidateDigest ===
+                        request.registration.expectedCandidateDigest &&
+                      data.preview.check.checkId === request.registration.checkId
+                    : request.type === "browser.confirm"
+                      ? data.kind === "browser-registered"
+                      : request.type === "facts.prepare"
+                        ? data.kind === "fact-prepared" &&
+                          data.preview.ownerId === request.ownerId &&
+                          data.preview.projectRevision === request.expectedProjectRevision &&
+                          data.preview.sourceRef === request.sourceRef &&
+                          data.preview.statement === request.statement
+                        : request.type === "facts.confirm"
+                          ? data.kind === "fact-confirmed"
+                          : request.type === "facts.candidates"
+                            ? data.kind === "fact-candidates"
+                            : request.type === "planner.read"
+                              ? // Exactly the requested proposal, with only Planner-shaped claims.
+                                data.kind === "planner-draft" &&
+                                data.planId === request.planId &&
+                                plannerDraftConsistent(data.draft)
+                              : request.type === "workflow.derive"
+                                ? // The candidate draft of exactly the requested Run (COMPLEX_RERUN.md
+                                  // §4): `create` and `modify` claims only, never a deletion.
+                                  data.kind === "derived-draft" &&
+                                  data.runId === request.runId &&
+                                  data.draft.tasks.every((task) =>
+                                    task.ownership.every((claim) => claim.operation !== "delete"),
+                                  )
+                                : data.kind === "accepted" &&
+                                  data.command === request.type &&
+                                  data.requestId === request.id;
+          if (!valid) return yield* new WeavraControlTransportError({ code: "INVALID_PAYLOAD" });
+        }
+        if (runtimeOperation) {
           if (
-            response.ownerId !== entry.latest.capabilities?.ownerId ||
-            (input.request.type === "workflow.recover" &&
-              (entry.bridge !== bridge ||
-                response.id !== input.request.id ||
-                response.command !== input.request.type))
+            response.ownerId !== runtimeOperation.ownerId ||
+            response.id !== runtimeOperation.confirmation.id ||
+            response.command !== runtimeOperation.confirmation.type
           )
             return yield* new WeavraControlTransportError({ code: "INVALID_PAYLOAD" });
-          if (response.success) {
-            const request = input.request;
-            const data = response.data;
-            const valid =
-              request.type === "workflow.recover"
-                ? data.kind === "task-recovery" &&
-                  data.receipt.executionId === request.metadata.binding.executionId &&
-                  (data.receipt.status === "UNKNOWN"
-                    ? data.disposition === "NOT_RECOVERED" && data.cleanup === "UNCONFIRMED"
-                    : sameTaskMetadata(data.receipt.admission.metadata, request.metadata)) &&
-                  (data.disposition === "NOT_RECOVERED" ||
-                    (data.receipt.status === "FOUND" &&
-                      (data.cleanup === "CONFIRMED"
-                        ? ["NOT_STARTED", "CONFIRMED"].includes(
-                            data.receipt.admission.cleanup ?? "",
-                          )
-                        : data.receipt.admission.cleanup === "UNCONFIRMED")))
-                : request.type === "workflow.prepare"
-                  ? data.kind === "prepared" &&
-                    data.preview.ownerId === request.ownerId &&
-                    data.preview.projectRevision === request.expectedProjectRevision &&
-                    // COMPLEX requires the draft, and a draft is never silently downgraded.
-                    (data.preview.workflow === "COMPLEX") ===
-                      (request.complexDraft !== undefined) &&
-                    complexPreviewConsistent(data.preview, capabilities.complexContractVersion)
-                  : request.type === "browser.inspect"
-                    ? data.kind === "browser-state"
-                    : request.type === "browser.prepare"
-                      ? data.kind === "browser-prepared" &&
-                        data.preview.ownerId === request.ownerId &&
-                        data.preview.projectRevision === request.expectedProjectRevision &&
-                        data.preview.candidate.candidateId === request.registration.candidateId &&
-                        data.preview.candidate.candidateDigest ===
-                          request.registration.expectedCandidateDigest &&
-                        data.preview.check.checkId === request.registration.checkId
-                      : request.type === "browser.confirm"
-                        ? data.kind === "browser-registered"
-                        : request.type === "facts.prepare"
-                          ? data.kind === "fact-prepared" &&
-                            data.preview.ownerId === request.ownerId &&
-                            data.preview.projectRevision === request.expectedProjectRevision &&
-                            data.preview.sourceRef === request.sourceRef &&
-                            data.preview.statement === request.statement
-                          : request.type === "facts.confirm"
-                            ? data.kind === "fact-confirmed"
-                            : request.type === "facts.candidates"
-                              ? data.kind === "fact-candidates"
-                              : request.type === "planner.read"
-                                ? // Exactly the requested proposal, with only Planner-shaped claims.
-                                  data.kind === "planner-draft" &&
-                                  data.planId === request.planId &&
-                                  plannerDraftConsistent(data.draft)
-                                : request.type === "workflow.derive"
-                                  ? // The candidate draft of exactly the requested Run (COMPLEX_RERUN.md
-                                    // §4): `create` and `modify` claims only, never a deletion.
-                                    data.kind === "derived-draft" &&
-                                    data.runId === request.runId &&
-                                    data.draft.tasks.every((task) =>
-                                      task.ownership.every((claim) => claim.operation !== "delete"),
-                                    )
-                                  : data.kind === "accepted" &&
-                                    data.command === request.type &&
-                                    data.requestId === request.id;
-            if (!valid) return yield* new WeavraControlTransportError({ code: "INVALID_PAYLOAD" });
-          }
-          if (runtimeOperation) {
-            if (
-              response.ownerId !== runtimeOperation.ownerId ||
-              response.id !== runtimeOperation.confirmation.id ||
-              response.command !== runtimeOperation.confirmation.type
-            )
-              return yield* new WeavraControlTransportError({ code: "INVALID_PAYLOAD" });
-            runtimeOperation.outcome = response.success ? "accepted" : "rejected";
-            if (response.success && response.data.kind === "accepted")
-              runtimeOperation.runId = response.data.runId;
-          }
-          yield* refresh.pipe(Effect.catch((error) => unavailable(entry, error)));
-          return response;
-        });
+          runtimeOperation.outcome = response.success ? "accepted" : "rejected";
+          if (response.success && response.data.kind === "accepted")
+            runtimeOperation.runId = response.data.runId;
+        }
+        yield* refresh.pipe(Effect.catch((error) => unavailable(entry, error)));
+        return response;
+      });
       // A disconnected caller stops waiting, not the server-owned command or Runtime execution.
       const readOnly =
         input.request.type === "planner.read" ||
@@ -807,13 +810,12 @@ export const make = Effect.fn("weavra.runtimeController.make")(function* () {
         input.request.type === "facts.candidates";
       const guarded = readOnly
         ? operation(undefined)
-        : ownership
-            .withControlOperation(root, input.request, operation)
-            .pipe(
-              Effect.catchTag("WorkspaceOwnershipError", () =>
+        : ownership.withControlOperation(root, input.request, operation).pipe(
+            Effect.catchTags({
+              WorkspaceOwnershipError: () =>
                 Effect.fail(new WeavraControlTransportError({ code: "STATE_UNAVAILABLE" })),
-              ),
-            );
+            }),
+          );
       const fiber = yield* guarded.pipe(
         Effect.ensuring(
           Effect.sync(() => {
