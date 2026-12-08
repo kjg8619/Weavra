@@ -30,6 +30,7 @@ import {
 	prepareHostWorkflowDraft,
 } from "./host-workflow.ts";
 import { registerLspCommand } from "./lsp/command.ts";
+import { registerModelProfileRouter } from "./model-profile-router.ts";
 import {
 	displayText,
 	formatConfiguration,
@@ -661,4 +662,5 @@ export function registerCompanyRuntime(
 
 export default function companyRuntime(pi: ExtensionAPI): void {
 	registerCompanyRuntime(pi);
+	registerModelProfileRouter(pi);
 }
