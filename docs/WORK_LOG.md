@@ -2,6 +2,8 @@
 
 ## 현재 진행 요약
 
+- 2026-12-09 KST 최신 Pi/T3Code 재구성 2단계: Runtime(Pi v1.8.0)과 App(T3Code v0.1.14) 이관을 로컬 커밋했다(`6f553bba3`, `4014072d5`, `6e6b0c072`, `5b68bd52b`). 파일럿 1~3절은 격리된 홈에서 통과했고, 브라우저 페어링 이후의 통제 작업과 실제 모델 수용(5절)은 수행하지 않았다. push/PR/merge는 없다. 아래 2026-12-08 항목들은 이 시점 이전의 중간 기록이다.
+
 - App 이관 후속 검증: 웹 작업 UI에 미리보기 교체, 변경 경로 검토 후 로컬 기준 커밋, 승인·취소, 저장된 작업 리비전 구독을 복구했다. 연결된 worktree의 그래프는 저장된 작업과 현재 체크아웃을 서버에서 대조한 뒤 읽는다. 이 체크포인트에서 타입 검사·린트·포맷·빌드, 웹 단위 3,423건, Weavra Chromium 17건, 루트 제품 독립성 5건을 통과했다. Knip은 pristine 192건 대비 213건으로 실패했고, client-runtime의 snooze 실패 1건은 pristine에서도 확인했다. 마지막 전체 서버 실행과 실제 Runtime 확인·복구·프로세스 재시작 검증은 이 기록 시점에 완료하지 않았다.
 
 - 2026-12-08 App 이관 후속 점검: 웹·모바일에 읽기 전용 분석, 실행 미리보기 준비, 명시적 실행 확인을 연결했다. 웹 설정에서 YAML 초안 검토·저장과 저장된 검사 1회 시험을 복구했다. 서버의 확인·영수증 조회·복구·실행 제어는 집중 테스트를 통과했지만 실제 Runtime 확인 및 프로세스 재시작은 검증하지 않았다. 변경 전후의 소스를 섞어 읽은 서버 실행은 최종 결과에서 제외하고 별도로 기록했다. 안정된 코디네이터 체크포인트는 통과 6,129건, 실패 5건, 건너뜀 17건이며 실패 이름은 pristine과 일치한다. Knip에는 이관 코드의 미사용 항목도 남았다. 변경은 미커밋이며 `runtime/pi`는 수정하지 않았다. 상세 결과는 `docs/migration/REBASE_LATEST_PORT.md`에 기록했다.
@@ -1678,3 +1680,22 @@
 - 남은 한계: `hig/06-sidebar-status`의 사이드바 수정 7건은 통합 line에 없어 이식 대상에서 뺐다. 실행 검증은 아직 없다(2단계).
 - 다음 단계: 2단계 — 두 upstream baseline 커밋, Weavra 코드 이식, 테스트·빌드·9-27 파일럿 시나리오.
 - 커밋 상태: 이 branch에 로컬 커밋. push 없음.
+
+## 2026-12-09 KST: 최신 Pi/T3Code 기반 재구성 — 2단계 이관과 모델 프로필 라우터
+
+- 단계/상태: 2단계(새 기반 + 이관)와 3단계(모델 프로필 라우터) 구현 완료, 로컬 커밋만. 통합 CLOSED 아님.
+- 목적: `runtime/pi`를 Pi v1.8.0, `app/t3code`를 T3Code v0.1.14 기준선 위로 옮기고 Weavra 고유 코드(`bb118bc4c`)를 이관한다.
+- 커밋: 기준선 `ea8353e2d`, `5b3738708`; Runtime 이관 `6f553bba3`; 라우터 `4014072d5`; Runtime 테스트·게이트 수정 `6e6b0c072`; App 이관 `5b68bd52b`.
+- 이번 작업에서 실행한 검증(현재 확인):
+  - Runtime: `npm run check`의 각 단계 exit 0(전체 명령은 한 번 npm 내부 SIGABRT로 중단되어 단계별로 재실행), company-runtime 2,647 통과/기존 skip 1, runtime scripts 71/71, 루트 scripts 5/5, ai `./test.sh` 2,092 통과. 남은 실패는 pristine 1.8.0 재현 또는 환경·타이밍 의존으로 분류했다.
+  - 라우터: `model-profile-router.test.ts`와 `extension.test.ts` 47/47.
+  - App: pre-commit(fmt, lint, knip:check) 통과, typecheck 44/44, lint, fmt:check, build 10/10 exit 0. client-runtime 1,444 통과/1 실패(pristine 동일). 서버 6,085 통과/12 실패/17 skip: 5건은 pristine과 이름이 같고, 7건은 같은 실행 방식에서 pristine도 동일하게 실패했다.
+  - 파일럿 1~3절: Runtime 빌드, `weavra setup`(가져오기 모두 거부), `doctor`, `project init`, `project doctor` exit 0. App dev 서버는 격리된 홈으로 기동해 웹 포트가 200과 제목 `Weavra`를 반환했다.
+- 문제와 해결:
+  - ai 패키지 `npm test`가 e2e를 켜 `ollama pull gpt-oss:20b`(13 GB)를 시작했다. 중단하고 부분 파일 1.2 GB를 삭제했다. 이후 `./test.sh`만 사용했다.
+  - v0.1.14 pre-commit 훅(`vp staged`)이 저장소 루트 커밋을 막아 Weavra의 `--cwd` 적응을 복원했다.
+  - 훅의 knip:check가 미사용 export 16건으로 실패해 호출되지 않는 업스트림 설치/자체 업데이트/telemetry 코드를 제거했다.
+  - `pnpm exec vp run dev`가 의존성 재설치를 유발해 `pnpm-lock.yaml`을 바꿨다. 중단 후 lockfile을 복원하고 frozen `--ignore-scripts` 설치를 다시 실행했다.
+- 남은 한계: 실제 Runtime을 붙인 App의 작업 확인·복구·재시작 재생은 모의 응답 테스트만 있다. 브라우저 페어링 이후의 통제 작업, 설치형 데스크톱·모바일 빌드, 실제 모델 수용은 미실행이다. Node는 26.12.1로 실행했다(파일럿 문서는 24.19.0).
+- 다음 단계: 승인된 자격증명과 대상 저장소로 파일럿 5절 수행, 문서의 `corepack pnpm exec vp run dev` 재설치 여부 확인.
+- 상세: `docs/migration/REBASE_LATEST_PORT.md`.

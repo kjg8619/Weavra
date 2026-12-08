@@ -101,7 +101,7 @@ Validation used isolated `HOME` and `TMPDIR` under `~/.cache/dori-scratch/weavra
 | Coding-agent: faux fitness full-corpus case and two calibration cases | Timing-dependent. The aggregate run hit 30 s in three cases. The two calibration cases passed in the dedicated coding-agent suite; the full-corpus case passed unchanged in 23.2 s with `node ../../node_modules/vitest/dist/cli.js --run --reporter=default test/suite/company-runtime-fitness.test.ts -t "executes the complete good corpus"`. |
 | Evals: `weavra-context-ab.test.ts` | Timing-dependent. The default run hit 5 s; `node ../../node_modules/vitest/dist/cli.js --run --config vitest.test.config.ts test/weavra-context-ab.test.ts --testTimeout=30000` passed in 7.2 s, with unchanged assertions and runtime deadlines. |
 
-## App port (in progress)
+## App port
 
 - The shell, core, and web scratch tracks share upstream `c0eed7328`; its tree matches `5b3738708:app/t3code` exactly. The existing patches were applied uncommitted to the target, limiting the web patch to `apps/web` so the core track supplies the shared contract edits. The imported changes include shell identity and distribution stubs, web identity and run observation, and the server bridge and shared contracts. This does not finish the task control, web task UI, or mobile task port.
 - Restored the server manifest's `private: true` guard in the target worktree. It blocks publication even when npm lifecycle hooks are bypassed.
@@ -265,3 +265,53 @@ After checkout-scoped graph routing, typecheck, lint, format and build exited 0;
 The full server rerun after the graph routing change exited 1: 6,132 passed, 5 failed, 17 skipped (`port-server-chromium-checkout-graph.log`). All five failing test names match pristine exactly; the symmetric difference is empty. The scope audit found no staged changes, no `runtime/pi` modifications, and no changed paths outside `app/t3code` and the two migration/work-log documents. `git diff --check` passed.
 
 App suite logs are under `app-port-gates/` in the scratch root (`port-*.log` and `upstream-*.log`). The combined app pins pnpm 11.10.0 and passed the frozen install. Live Runtime confirmation, recovery and process restart remain unverified.
+
+### Dead upstream code removed for knip
+
+The v0.1.14 pre-commit hook runs `vp run knip:check`. The port left 16 exports unused; all were resolved without ignores or config changes.
+
+- Deleted, because Weavra refuses the feature and nothing calls the code: the hosted CLI installer (`cli/install.ts`), the hosted CLI updater (`cli/update.ts`, `cli/updateProgress.ts`), the hosted self-update implementation in `cloud/selfUpdate.ts` (the source-only refusal layer stays), `desktopUpdate/DesktopAppUpdate.ts`, `policy/managedUpdates.ts`, the telemetry owner lookup in `telemetry/Identify.ts`, and their tests (`install.test.ts`, `update.test.ts`, `selfUpdate.test.ts`, `DesktopAppUpdate.test.ts`). `ServerEnvironment.test.ts` still checks that self-update is not advertised.
+- Made file-private: the three digest helpers in `weavra/ComplexProjection.ts`, `WEAVRA_ANALYSIS_CONTEXT_MAX_BYTES`, `isCiEnvironment`, `isDoNotTrackSet`. Deleted the uncalled `createEnvironmentWeavraTaskReadCommand` wrapper.
+- `WEAVRA_PRODUCT_NAME` was unused because identity strings were missed: the startup pairing message said "Open T3 Code"; it, the desktop app name and the web display name now derive from the constant.
+
+## Step 2 result (2026-12-09)
+
+Commits on `feat/rebase-latest-upstream` (local only): baselines `ea8353e2d` (Pi v1.8.0) and `5b3738708` (T3Code v0.1.14); `6f553bba3` runtime port; `4014072d5` model profile router; `6e6b0c072` runtime test and gate fixes; `5b68bd52b` app port.
+
+### Final app gates on the committed tree
+
+| Command (from `app/t3code`, pnpm 11.10.0, Node 26.12.1) | Result |
+| --- | --- |
+| pre-commit hook: `vp fmt`, `vp lint`, `vp run knip:check` | all pass (commit `5b68bd52b`) |
+| `pnpm with current run typecheck` / `lint` / `fmt:check` / `build` | exit 0 each (44/44 typecheck tasks, 10/10 build tasks) |
+| `vp test run` in `packages/client-runtime` | exit 1: 1,444 passed, 1 failed. The failure (`resolveSnoozePresets > lists custom presets soonest first...`) is also in the pristine log. |
+| `vp test run` in `apps/server` with scratch Chromium | exit 1: 6,085 passed, 12 failed, 17 skipped. Five failures match pristine by name (three Git pack cleanup cases, Git background lane, detached Claude CLI job). The other seven (`cli/invocation`, `cli/triage` x2, `process/SpawnWorker`, `usage/UsageService` x2, `provider/Drivers/ClaudeSkills`) fail identically on the pristine checkout when launched the same way (`vp test run <5 files>`: 7 failed, 55 passed on both trees), so they depend on the launch environment; both trees passed them when the suite was launched with `pnpm with current --filter t3 test`. The passed count is lower than the earlier 6,132 because the dead-code removal deleted upstream test files. |
+| Web, contracts, desktop, mobile | Last full runs predate the dead-code removal: web 3,423 unit and 17 Weavra Chromium tests, contracts 268, desktop 619 (20 skipped), mobile 2,144. After the removal, the focused tests next to each changed file passed (201 passed, 2 skipped). |
+
+### Pilot scenario (docs/operations/LOCAL_TEAM_PILOT.md)
+
+Run with scratch homes and a scratch Git project, Node 26.12.1 (the document names 24.19.0; the new runtime base requires >= 22.19.0).
+
+| Section | Command | Result |
+| --- | --- | --- |
+| 1 | `npm run hydrate:model-data && npm run build` in `runtime/pi` | exit 0 |
+| 1 | `runtime/pi/packages/company-runtime/bin/weavra --help` (absolute path; `npm link` not run, it changes the global install) | exit 0 |
+| 2 | `weavra setup` with a scratch `WEAVRA_HOME`, answering No to every import prompt | exit 0; no credentials or Pi files imported |
+| 2 | `weavra doctor` | exit 0, `READY (local checks only)` |
+| 2 | `weavra project init --config <copy of examples/config.yaml>`, `git status --short` | exit 0; only `?? .ai/` |
+| 2 | `weavra project doctor`, `weavra project doctor --json` | exit 0, `READY (local prerequisites only)` |
+| 3 | `vp run dev --home-dir "$WEAVRA_APP_HOME"` with `T3_WEAVRA_EXECUTABLE`, `T3_WEAVRA_CONTROL=1`, launched through `app/t3code/node_modules/.bin` | server and web listened on local ports; `GET /` on the web port returned 200 with title `Weavra`; the app home received its own `userdata` |
+| 3 | Pair a browser, add the project, open Project Settings, start a controlled task | not run |
+| 5 | Real-model acceptance | pending: needs approved provider credentials and an approved target repository |
+
+Notes:
+
+- `weavra setup` is interactive. It lists existing Pi `auth.json`, `models.json` and `settings.json` and asks before importing each; an unattended run waits at the prompt.
+- The example config was used unchanged, which is enough for local readiness only. The document requires a reviewed config for a real run.
+- Launching the dev server as `pnpm with current exec vp run dev` started a full dependency install with lifecycle scripts and rewrote `pnpm-lock.yaml`; it was stopped, the lockfile restored and a frozen `--ignore-scripts` install rerun. Whether the documented `corepack pnpm exec vp run dev` does the same was not tested.
+
+### Not verified
+
+- A live Runtime behind the App: task confirmation, recovery, cancellation and process-restart replay are covered by tests with mocked Runtime responses only.
+- Installed desktop and mobile native builds.
+- Real-model acceptance (section 5 of the pilot).
