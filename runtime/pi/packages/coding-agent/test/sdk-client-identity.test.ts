@@ -137,8 +137,8 @@ describe("createAgentSession client identity", () => {
 			attribution: PI_ATTRIBUTION,
 		});
 		expect(getAttributionHeaders(model, options?.identity)).toEqual({
-			"HTTP-Referer": "https://pi.dev",
-			"X-OpenRouter-Title": "pi",
+			"HTTP-Referer": "https://github.com/kjg8619/Weavra",
+			"X-OpenRouter-Title": "Weavra",
 			"X-OpenRouter-Categories": "cli-agent",
 		});
 	});

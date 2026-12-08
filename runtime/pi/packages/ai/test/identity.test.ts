@@ -72,9 +72,9 @@ describe("client identity", () => {
 	});
 
 	it("formats user agents", () => {
-		expect(formatUserAgent()).toBe(`pi/${PI_AI_VERSION} (${process.platform}; ${runtime}; ${process.arch})`);
-		expect(formatUserAgent({ version: "9.9.9" })).toBe(`pi/9.9.9 (${process.platform}; ${runtime}; ${process.arch})`);
-		expect(formatUserAgent({ userAgent: "short", version: "9.9.9" })).toBe("pi");
+		expect(formatUserAgent()).toBe(`weavra/${PI_AI_VERSION} (${process.platform}; ${runtime}; ${process.arch})`);
+		expect(formatUserAgent({ version: "9.9.9" })).toBe(`weavra/9.9.9 (${process.platform}; ${runtime}; ${process.arch})`);
+		expect(formatUserAgent({ userAgent: "short", version: "9.9.9" })).toBe("weavra");
 		expect(formatUserAgent({ userAgent: { custom: "acme/1.0" } })).toBe("acme/1.0");
 	});
 
@@ -101,8 +101,8 @@ describe("client identity", () => {
 	it("attributes OpenRouter requests", () => {
 		const openRouter = target("openrouter", "https://openrouter.ai/api/v1");
 		expect(getAttributionHeaders(openRouter, { attribution: PI_ATTRIBUTION })).toEqual({
-			"HTTP-Referer": "https://pi.dev",
-			"X-OpenRouter-Title": "pi",
+			"HTTP-Referer": "https://github.com/kjg8619/Weavra",
+			"X-OpenRouter-Title": "Weavra",
 			"X-OpenRouter-Categories": "cli-agent",
 		});
 		expect(
@@ -121,14 +121,14 @@ describe("client identity", () => {
 		// Custom providers routed through OpenRouter, including legacy base URLs that are not valid URLs.
 		expect(
 			getAttributionHeaders(target("custom", "not-a-url-openrouter.ai"), { attribution: PI_ATTRIBUTION }),
-		).toMatchObject({ "X-OpenRouter-Title": "pi" });
+		).toMatchObject({ "X-OpenRouter-Title": "Weavra" });
 	});
 
 	it("attributes NVIDIA NIM requests with a capitalized name and OpenCode requests with the name", () => {
 		expect(
 			getAttributionHeaders(target("nvidia", "https://example.test/v1"), { attribution: PI_ATTRIBUTION }),
 		).toEqual({
-			"X-BILLING-INVOKE-ORIGIN": "Pi",
+			"X-BILLING-INVOKE-ORIGIN": "Weavra",
 		});
 		expect(
 			getAttributionHeaders(target("custom-nim", "https://integrate.api.nvidia.com/v1"), { attribution: ACME }),
@@ -136,7 +136,7 @@ describe("client identity", () => {
 		expect(
 			getAttributionHeaders(target("opencode", "https://opencode.ai/zen/v1"), { attribution: PI_ATTRIBUTION }),
 		).toEqual({
-			"x-opencode-client": "pi",
+			"x-opencode-client": "Weavra",
 		});
 		expect(getAttributionHeaders(target("custom", "https://opencode.ai/zen/v1"), { attribution: ACME })).toEqual({
 			"x-opencode-client": "acme",
@@ -169,7 +169,7 @@ describe("client identity in requests", () => {
 		}).result();
 
 		const headers = capture.headers();
-		expect(headers.get("user-agent")).toBe("pi");
+		expect(headers.get("user-agent")).toBe("weavra");
 		expect(headers.get("x-openrouter-title")).toBe("model-title");
 		expect(headers.has("http-referer")).toBe(false);
 	});
@@ -207,12 +207,12 @@ describe("client identity in requests", () => {
 		};
 
 		const fromModels = await send(models);
-		expect(fromModels.get("user-agent")).toBe("pi");
+		expect(fromModels.get("user-agent")).toBe("weavra");
 		expect(fromModels.get("x-openrouter-title")).toBe("models");
 
 		const wrapped = withClientIdentity(models, { attribution: attribution("wrapper") });
 		const fromWrapper = await send(wrapped);
-		expect(fromWrapper.get("user-agent")).toBe("pi");
+		expect(fromWrapper.get("user-agent")).toBe("weavra");
 		expect(fromWrapper.get("x-openrouter-title")).toBe("wrapper");
 		expect(wrapped.getModel("openrouter", "test-model")).toBe(model);
 		// A MutableModels stays mutable.
@@ -229,7 +229,7 @@ describe("client identity in requests", () => {
 
 		const fromRequest = await send(wrapped, { attribution: null });
 		expect(fromRequest.has("x-openrouter-title")).toBe(false);
-		expect(fromRequest.get("user-agent")).toBe("pi");
+		expect(fromRequest.get("user-agent")).toBe("weavra");
 	});
 
 	it("sends the OpenCode session header to custom providers pointing at OpenCode", async () => {

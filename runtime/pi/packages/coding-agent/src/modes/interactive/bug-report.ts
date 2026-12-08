@@ -46,7 +46,13 @@ const DISCLAIMER =
 const TRANSCRIPT_NOTE =
 	"The transcript contains your messages, model output, tool calls and their results, including file contents and command output read during this session.";
 
+function radiusGatewayHost(): string {
+	const gateway = getRadiusGatewayUrl();
+	return gateway ? new URL(gateway).host : "no configured Radius gateway (upload unavailable)";
+}
+
 /** Run the `/bug` flow: consent, optional summary, then upload or export. */
+
 export async function reportBug(context: BugReportContext, initialHint?: string): Promise<void> {
 	const options = await promptForOptions(context, initialHint);
 	if (!options) {
@@ -135,7 +141,7 @@ async function promptForOptions(
 		context,
 		"Bug report",
 		["Upload Report", "Export as Zip", "Cancel"],
-		`Description: ${description || "none"}\nTranscript: ${includeSession ? "included" : "not included"}\nSummary: ${includeSummary ? `written by ${context.session.model?.name ?? "the current model"}` : "none"}\n\nUpload sends the report to ${new URL(getRadiusGatewayUrl()).host}. Export writes a zip archive to the current directory instead.`,
+		`Description: ${description || "none"}\nTranscript: ${includeSession ? "included" : "not included"}\nSummary: ${includeSummary ? `written by ${context.session.model?.name ?? "the current model"}` : "none"}\n\nUpload sends the report to ${radiusGatewayHost()}. Export writes a zip archive to the current directory instead.`,
 	);
 	if (!delivery || delivery === "Cancel") return undefined;
 	return {

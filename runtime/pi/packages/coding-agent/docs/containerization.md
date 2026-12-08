@@ -20,7 +20,7 @@ The method changes where extensions run. When the complete Pi process runs insid
 An isolated process can still affect resources you expose to it:
 
 - A read-write host mount lets Pi modify those host files.
-- Mounting `~/.pi/agent` exposes your Pi credentials, settings, extensions, and sessions.
+- Mounting `~/.weavra/agent` exposes your Pi credentials, settings, extensions, and sessions.
 - Environment variables passed into a container are available to processes inside it.
 - Network access may allow code or tool output to leave the environment.
 - Tool-only isolation does not constrain the host Pi process or extension tools that do not use the isolated backend.
@@ -67,7 +67,7 @@ docker run --rm -it \
 
 Replace `ANTHROPIC_API_KEY` with the credential required by your provider. The named `pi-agent-home` volume keeps container-local settings, credentials, and sessions between runs.
 
-Do not mount the host's `~/.pi/agent` unless the container should have access to your host Pi configuration and credentials.
+Do not mount the host's `~/.weavra/agent` unless the container should have access to your host Pi configuration and credentials.
 
 ### Verify the workspace
 
@@ -163,9 +163,9 @@ Gondolin requires Node.js 23.6 or newer and QEMU installed through your operatin
 From a Pi source checkout:
 
 ```bash
-mkdir -p ~/.pi/agent/extensions
-cp -R packages/coding-agent/examples/extensions/gondolin ~/.pi/agent/extensions/gondolin
-cd ~/.pi/agent/extensions/gondolin
+mkdir -p ~/.weavra/agent/extensions
+cp -R packages/coding-agent/examples/extensions/gondolin ~/.weavra/agent/extensions/gondolin
+cd ~/.weavra/agent/extensions/gondolin
 npm install --ignore-scripts
 ```
 
@@ -175,7 +175,7 @@ Run Pi from the working folder you want mounted:
 
 ```bash
 cd /path/to/working-folder
-pi -e ~/.pi/agent/extensions/gondolin
+weavra -e ~/.weavra/agent/extensions/gondolin
 ```
 
 The extension mounts the host working folder at `/workspace` in the VM and overrides `read`, `write`, `edit`, `bash`, `grep`, `find`, and `ls`. File changes under `/workspace` write through to the host.

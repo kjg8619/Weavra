@@ -3,6 +3,8 @@ import type { AnyModel } from "./types.ts";
 export interface ModelsStoreEntry {
 	/** Persisted models of every type. */
 	models: readonly AnyModel[];
+	/** Explicit catalog URL that owns this cache; legacy unscoped entries are not trusted. */
+	source?: string;
 	/** Unix timestamp from the remote catalog's Last-Modified header. */
 	lastModified?: number;
 	/** Unix timestamp of the last completed remote check. */

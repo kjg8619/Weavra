@@ -12,7 +12,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { getPublicWorkspacePackages } from "./release-packages.mjs";
+import { getRuntimeArtifactPackages } from "./release-packages.mjs";
 
 const RELEASED_HEADING = /^## \[\d+\.\d+\.\d+\]/m;
 
@@ -23,7 +23,7 @@ if (!tag) {
 }
 
 let failed = false;
-for (const { directory } of getPublicWorkspacePackages()) {
+for (const { directory } of getRuntimeArtifactPackages()) {
 	const path = join(directory, "CHANGELOG.md").replaceAll("\\", "/");
 	if (!existsSync(path)) continue;
 	const tagged = gitFileAt(tag, path);

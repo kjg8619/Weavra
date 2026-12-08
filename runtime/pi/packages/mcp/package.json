@@ -1,6 +1,7 @@
 {
 	"name": "@earendil-works/pi-mcp",
 	"version": "1.8.0",
+	"private": true,
 	"description": "Standalone Model Context Protocol client for pi and other applications",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -38,7 +39,7 @@
 		"clean": "node ../../scripts/package-files.mjs clean dist",
 		"build": "tsc -p tsconfig.build.json",
 		"test": "vitest --run",
-		"prepublishOnly": "npm run clean && npm run build"
+		"prepublishOnly": "node ../../scripts/publish.mjs"
 	},
 	"keywords": [
 		"mcp",

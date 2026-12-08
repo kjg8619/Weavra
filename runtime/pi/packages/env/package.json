@@ -1,6 +1,7 @@
 {
 	"name": "@earendil-works/pi-env",
 	"version": "1.8.0",
+	"private": true,
 	"description": "Remote execution environments for Pi Durable: a small daemon deployed over SSH and its ExecutionEnv client",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -26,7 +27,7 @@
 		"build": "tsc -p tsconfig.build.json",
 		"build:daemon": "cargo build --manifest-path daemon/Cargo.toml --locked",
 		"test": "vitest --run",
-		"prepublishOnly": "npm run clean && npm run build"
+		"prepublishOnly": "node ../../scripts/publish.mjs"
 	},
 	"keywords": [
 		"durable-execution",

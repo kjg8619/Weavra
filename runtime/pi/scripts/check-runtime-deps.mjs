@@ -16,7 +16,7 @@ import {
 	isStringLiteral,
 } from "typescript/unstable/ast/is";
 import { API } from "typescript/unstable/sync";
-import { getPublicWorkspacePackages } from "./release-packages.mjs";
+import { getRuntimeArtifactPackages } from "./release-packages.mjs";
 
 // Packages without tsconfig.build.json are checked against a synthetic config.
 const fallbackConfigName = "tsconfig.runtime-deps-fallback.json";
@@ -88,7 +88,9 @@ function checkSource(source, manifest) {
 	visit(source);
 }
 
-const packages = getPublicWorkspacePackages()
+const artifactPackages = getRuntimeArtifactPackages();
+if (artifactPackages.length === 0) throw new Error("No Runtime artifact packages found for dependency validation.");
+const packages = artifactPackages
 	.map(({ directory }) => ({ directory, sourceDirectory: resolve(directory, "src") }))
 	.filter(({ sourceDirectory }) => existsSync(sourceDirectory))
 	.map(({ directory, sourceDirectory }) => {
@@ -134,8 +136,8 @@ try {
 }
 
 if (failures.length > 0) {
-	console.error("Undeclared runtime imports in public packages:");
+	console.error("Undeclared runtime imports in Runtime artifacts:");
 	for (const failure of failures) console.error(`  ${failure}`);
 	process.exit(1);
 }
-console.log("Public package runtime imports have declared dependencies.");
+console.log(`Runtime imports in ${packages.length} artifact packages have declared dependencies.`);

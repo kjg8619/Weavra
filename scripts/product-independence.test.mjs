@@ -125,10 +125,20 @@ async function rpcState(env) {
   }
 }
 
+// Rebased upstream import commits: each nested LICENSE must stay byte-identical to its imported release.
+const rebasedLicenseBaselines = { "runtime/pi/LICENSE": "ea8353e2d", "app/t3code/LICENSE": "5b3738708" };
+
 test("licenses, notice and immutable migration records retain original attribution", () => {
-  for (const file of ["runtime/pi/LICENSE", "app/t3code/LICENSE", "NOTICE.md", "docs/migration/SPLIT_REPOSITORY_BASELINE.md", "docs/migration/pi-source-manifest.txt", "docs/migration/t3code-source-manifest.txt"]) {
-    const original = execFileSync("git", ["show", `${baseline}:${file}`], { cwd: root, maxBuffer: 8 * 1024 * 1024 });
-    assert.deepEqual(readFileSync(join(root, file)), original, `${file}: attribution or historical baseline changed`);
+  const show = (revision, file) => execFileSync("git", ["show", `${revision}:${file}`], { cwd: root, maxBuffer: 8 * 1024 * 1024 });
+  for (const file of ["docs/migration/SPLIT_REPOSITORY_BASELINE.md", "docs/migration/pi-source-manifest.txt", "docs/migration/t3code-source-manifest.txt"]) {
+    assert.deepEqual(readFileSync(join(root, file)), show(baseline, file), `${file}: historical baseline record changed`);
+  }
+  for (const [file, revision] of Object.entries(rebasedLicenseBaselines)) {
+    assert.deepEqual(readFileSync(join(root, file)), show(revision, file), `${file}: imported upstream license changed`);
+  }
+  const notice = readFileSync(join(root, "NOTICE.md"), "utf8");
+  for (const line of show(baseline, "NOTICE.md").toString("utf8").split("\n").filter((value) => /^- (Source|Baseline|Origin lineage|License):/.test(value))) {
+    assert.ok(notice.includes(line), `NOTICE.md lost original attribution: ${line}`);
   }
 });
 

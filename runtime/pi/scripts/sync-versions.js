@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 
 /**
- * Validates lockstep versions for published packages, then synchronizes
+ * Validates lockstep versions for the Runtime build artifacts, then synchronizes
  * exact internal dependency versions in all workspace packages, including private ones,
  * and in the apps next to the packages directory (`apps/*`, never published).
- * Only dependencies on published packages are rewritten: private packages, such as the
+ * Only dependencies on artifact packages are rewritten: source-only packages, such as the
  * fixtures in Chord's examples, are referenced by path or git URL and must stay that way.
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { findPackageDirectories } from "./package-workspaces.mjs";
-import { getPublicWorkspacePackages } from "./release-packages.mjs";
+import { getRuntimeArtifactPackages } from "./release-packages.mjs";
 
 const GENERATED_PACKAGE_SUFFIXES = [join("coding-agent", "install-lock")];
 
@@ -32,8 +32,9 @@ const workspacePackages = readManifests(
 const appRoot = join(dirname(packageRoot), "apps");
 const appPackages = existsSync(appRoot) ? readManifests(findPackageDirectories(appRoot)) : [];
 // Not a filter over workspacePackages: that walk also finds leftover build output, such as
-// packages/coding-agent/binaries/<platform>, which holds non-private copies of a package's manifest.
-const publishedPackages = readManifests(getPublicWorkspacePackages(packageRoot).map(({ directory }) => directory));
+// packages/coding-agent/binaries/<platform>, which holds copies of a package's manifest.
+// Weavra marks every package private, so publication privacy cannot select the lockstep set.
+const publishedPackages = readManifests(getRuntimeArtifactPackages(packageRoot).map(({ directory }) => directory));
 const versionMap = new Map(publishedPackages.map((pkg) => [pkg.data.name, pkg.data.version]));
 
 console.log("Current versions:");
@@ -42,8 +43,8 @@ for (const pkg of [...publishedPackages].sort((a, b) => a.data.name.localeCompar
 }
 
 const versions = new Set(publishedPackages.map((pkg) => pkg.data.version));
-if (versions.size > 1) {
-	console.error("\nERROR: Not all non-private packages have the same version.");
+if (versions.size !== 1) {
+	console.error("\nERROR: Runtime build artifacts must have exactly one internal version.");
 	console.error("Expected lockstep versioning. Run one of:");
 	console.error("  npm run version:patch");
 	console.error("  npm run version:minor");
@@ -51,7 +52,7 @@ if (versions.size > 1) {
 	process.exit(1);
 }
 
-console.log("\nAll non-private packages are at the same version (lockstep).");
+console.log("\nAll Runtime build artifacts are at the same internal version (lockstep).");
 
 let totalUpdates = 0;
 const updatedPackages = new Set();

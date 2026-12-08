@@ -3,7 +3,7 @@
 JSON mode emits structured progress for one invocation:
 
 ```bash
-pi --mode json "Review this repository"
+weavra --mode json "Review this repository"
 ```
 
 Pi writes one session header followed by session events, then exits after the supplied prompts finish. RPC mode emits the same session-event shapes but has no session header because it is a bidirectional, long-lived protocol. See [RPC Mode](rpc.md).
@@ -215,12 +215,12 @@ type JsonAgentSessionEvent =
     };
 ```
 
-Use the exported `JsonAgentSessionEvent` type from `@earendil-works/pi-coding-agent`. Its implementation is in [`json-event.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/modes/json-event.ts).
+Use the exported `JsonAgentSessionEvent` type from `@earendil-works/pi-coding-agent`. Its implementation is in [`json-event.ts`](https://github.com/kjg8619/Weavra/blob/main/runtime/pi/packages/coding-agent/src/modes/json-event.ts).
 
 ## Example
 
 Print completed messages from a one-shot run:
 
 ```bash
-pi --mode json "List files" 2>/dev/null | jq -c 'select(.type == "message_end")'
+weavra --mode json "List files" 2>/dev/null | jq -c 'select(.type == "message_end")'
 ```

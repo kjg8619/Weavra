@@ -12,10 +12,10 @@ For an in-process Node.js or Bun integration, prefer the [SDK](sdk.md). For a su
 ## Start RPC mode
 
 ```bash
-pi --mode rpc --no-session
+weavra --mode rpc --no-session
 ```
 
-Normal CLI options still select the working folder, model, tools, resources, and session behavior. Common choices include `--provider`, `--model`, `--name`, `--no-session`, and `--session-dir`. See [Command Line](cli.md) for the complete, version-specific interface; `pi --help` is authoritative for the installed version.
+Normal CLI options still select the working folder, model, tools, resources, and session behavior. Common choices include `--provider`, `--model`, `--name`, `--no-session`, and `--session-dir`. See [Command Line](cli.md) for the complete, version-specific interface; `weavra --help` is authoritative for the installed version.
 
 RPC mode rejects `@file` prompt arguments. Send prompts through the [`prompt`](rpc-commands.md#prompt) command instead.
 
@@ -140,8 +140,8 @@ For maintained TypeScript clients, use the checked [RPC client example](../examp
 - [RPC Extension UI](rpc-extension-ui.md): dialogs, notifications, responses, and limitations
 - [Message Types](message-types.md): messages and content blocks used by responses and events
 - [Session File Format](session-format.md): entries returned by session commands
-- [`rpc-types.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/modes/rpc/rpc-types.ts): exported TypeScript protocol definitions
-- [`RpcClient`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/modes/rpc/rpc-client.ts): subprocess client implementation
+- [`rpc-types.ts`](https://github.com/kjg8619/Weavra/blob/main/runtime/pi/packages/coding-agent/src/modes/rpc/rpc-types.ts): exported TypeScript protocol definitions
+- [`RpcClient`](https://github.com/kjg8619/Weavra/blob/main/runtime/pi/packages/coding-agent/src/modes/rpc/rpc-client.ts): subprocess client implementation
 
 ## Moved reference anchors
 

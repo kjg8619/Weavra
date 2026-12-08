@@ -1,6 +1,7 @@
 {
 	"name": "@earendil-works/pi-durable",
 	"version": "1.8.0",
+	"private": true,
 	"description": "Durable conversation, task, and document runtime for Pi",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -164,7 +165,7 @@
 		"bench:codemode": "node --conditions=source --experimental-strip-types test/codemode-bench.ts",
 		"bench:observer-heap": "node --conditions=source --experimental-strip-types test/observer-heap-bench.ts",
 		"bench:conversation-view": "node --conditions=source --experimental-strip-types --expose-gc test/conversation-view-bench.ts",
-		"prepublishOnly": "npm run clean && npm run build"
+		"prepublishOnly": "node ../../scripts/publish.mjs"
 	},
 	"keywords": [
 		"durable-execution",

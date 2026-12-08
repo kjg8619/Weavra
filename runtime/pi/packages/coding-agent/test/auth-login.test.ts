@@ -143,8 +143,8 @@ function run(
 	});
 }
 
-describe("pi auth login", () => {
-	const usage = "Usage: pi auth login <provider> [--api-key] [--no-browser]";
+describe("weavra auth login", () => {
+	const usage = "Usage: weavra auth login <provider> [--api-key] [--no-browser]";
 
 	test("requires exactly one provider and known options", async () => {
 		const { modelRuntime } = await setup(bothMethods);
@@ -175,7 +175,7 @@ describe("pi auth login", () => {
 		const terminal = scriptedTerminal([], false);
 		expect(await run([PROVIDER_ID], modelRuntime, terminal)).toBe(1);
 		expect(terminal.errors).toEqual([
-			'"pi auth login <provider> [--api-key] [--no-browser]" requires an interactive terminal',
+			'"weavra auth login <provider> [--api-key] [--no-browser]" requires an interactive terminal',
 		]);
 	});
 
@@ -189,7 +189,7 @@ describe("pi auth login", () => {
 		expect(terminal.lines).toContain("Finish in the browser");
 		expect(terminal.opened).toEqual(["https://example.test/authorize"]);
 		expect(terminal.lines).toContain(
-			'To use "Sign in with device code" instead, run "pi auth login login-test --no-browser"',
+			'To use "Sign in with device code" instead, run "weavra auth login login-test --no-browser"',
 		);
 		expect(await credentials.read(PROVIDER_ID)).toMatchObject({ type: "oauth", access: "access-the-code" });
 		expect(terminal.lines.some((line) => line.startsWith("Logged in to Login Test."))).toBe(true);
@@ -217,7 +217,7 @@ describe("pi auth login", () => {
 		const terminal = scriptedTerminal([]);
 		expect(await run([PROVIDER_ID], modelRuntime, terminal)).toBe(0);
 		expect(terminal.lines).toContain(
-			'Other sign-in methods: "Device code", "Copy code". Run "pi auth login login-test --no-browser" to choose one.',
+			'Other sign-in methods: "Device code", "Copy code". Run "weavra auth login login-test --no-browser" to choose one.',
 		);
 	});
 

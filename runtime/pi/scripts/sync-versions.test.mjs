@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const syncVersionsScript = fileURLToPath(new URL("./sync-versions.js", import.meta.url));
+// Weavra keeps every package private; buildable library packages form the lockstep artifact set.
+const artifact = { private: true, main: "dist/index.js", scripts: { build: "tsc" } };
 
 async function writeManifest(root, relativeDirectory, manifest) {
 	const directory = join(root, relativeDirectory);
@@ -26,14 +28,16 @@ function runSyncVersions(root) {
 }
 
 // #10865: caret ranges allowed older agents to install incompatible newer workspace dependencies.
-test("pins published and private dependencies without touching registry aliases, generated manifests, or published lockstep", async () => {
+test("pins artifact dependencies without touching registry aliases, generated manifests, or artifact lockstep", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-sync-versions-"));
 	try {
 		await writeManifest(root, "packages/ai", {
+			...artifact,
 			name: "@earendil-works/pi-ai",
 			version: "2.0.0",
 		});
 		await writeManifest(root, "packages/coding-agent", {
+			...artifact,
 			name: "@earendil-works/pi-coding-agent",
 			version: "2.0.0",
 			dependencies: {
@@ -93,6 +97,7 @@ test("pins published and private dependencies without touching registry aliases,
 		assert.match(alreadySynced.stdout, /All inter-package dependencies are already in sync/);
 
 		await writeManifest(root, "packages/ai", {
+			...artifact,
 			name: "@earendil-works/pi-ai",
 			version: "3.0.0",
 		});
@@ -103,10 +108,11 @@ test("pins published and private dependencies without touching registry aliases,
 	}
 });
 
-test("syncs to the published packages only, not to private fixtures or nested copies of a package", async () => {
+test("syncs to the artifact packages only, not to source-only fixtures or nested copies of a package", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-sync-versions-"));
 	try {
 		await writeManifest(root, "packages/coding-agent", {
+			...artifact,
 			name: "@earendil-works/pi-coding-agent",
 			version: "2.0.0",
 		});
@@ -147,6 +153,7 @@ test("writes the pi-ai version constant", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-sync-versions-"));
 	try {
 		await writeManifest(root, "packages/ai", {
+			...artifact,
 			name: "@earendil-works/pi-ai",
 			version: "2.0.0",
 		});

@@ -1,140 +1,141 @@
 # Quickstart
 
-Pi runs in your terminal and works with files on your machine. To use it, you need access to a model through a supported provider. This can be a subscription, an API key, or a local model.
+## Source setup
 
-For native Windows setup, read [Windows Setup](windows.md). For Android, read [Termux Setup](termux.md).
+Complete the [root Weavra checkout setup](../../../../../README.md). Weavra development is not distributed through the upstream Pi npm package or hosted installer.
 
-## 1. Install Pi
+Then prepare and inspect your independent home:
 
-Install Pi with the installer on macOS, Linux, or Windows:
+    weavra setup
+    weavra doctor
+    cd /path/to/project
+    weavra
 
-```bash tab="macOS / Linux"
-curl -fsSL https://pi.dev/install.sh | sh
-```
+Global state defaults to `<WEAVRA_HOME or ~/.weavra>/agent`; setup does not silently import upstream credentials or sessions. Follow the root instructions for explicit legacy migration. Removing a checkout or launcher does not delete your agent state.
 
-```powershell tab="Windows"
-powershell -c "irm https://pi.dev/install.ps1 | iex"
-```
+## Authenticate
 
-Both installers pin all dependencies and update Pi with `pi update`. Alternatively, install Pi from npm, which does not pin transitive dependencies. This requires Node.js 22.19 or newer:
+Pi can use subscription providers through `/login`, or API-key providers through environment variables or the auth file.
 
-```bash
-npm install -g --ignore-scripts @earendil-works/pi-coding-agent
-```
+### Option 1: subscription login
 
-Pi does not require dependency lifecycle scripts for a normal npm installation.
-
-With Nix on macOS or Linux, install the latest release from Pi's flake. Nix builds Pi from source:
-
-```bash
-nix profile add github:earendil-works/pi/stable
-```
-
-Older Nix versions use `nix profile install` instead. Update with `nix profile upgrade pi`; `pi update` cannot update a Nix installation. To pin a release, use a tag such as `github:earendil-works/pi/v1.0.0`.
-
-Verify the installation:
-
-```bash
-pi --version
-```
-
-## 2. Start Pi
-
-Change to the folder you want Pi to work with, then start it:
-
-```bash
-cd /path/to/folder
-pi
-```
-
-The working folder helps Pi discover relevant files, instructions, and configuration. Pi also uses it to group saved sessions.
-
-<p align="center"><img src="images/interactive-mode.png" alt="Pi running in a terminal with a conversation, input editor, and status footer" width="750"></p>
-
-The interface shows your conversation, an editor for prompts and commands, and a footer with the current folder, model, and session status. See [Use Pi in the terminal](usage.md) to learn how to add files, run commands, direct ongoing work, and manage results.
-
-## 3. Choose a model
-
-A **model** generates Pi's responses. A **provider** is the service or account Pi uses to access that model.
-
-In Pi, run:
+Start pi and run:
 
 ```text
 /login
 ```
 
-Choose a provider, then follow the prompts to use a subscription or store an API key. Run `/model` afterward if you want to select a different available model.
+Then select a provider. Built-in subscription logins include Claude Pro/Max, ChatGPT Plus/Pro (Codex), and GitHub Copilot.
 
-See [Choose a model and provider](models.md) for supported providers, environment-variable authentication, local models, and custom endpoints.
+### Option 2: API key
 
-## 4. Give Pi a task
-
-Pi shows each file read, search, command, and edit it performs. It does not ask before every tool call.
-
-Enter a task that matches your work, for example:
-
-```text
-Summarize @meeting-notes.md and save the action items to action-items.md.
-```
-
-```text
-Explain how this repository is structured and how to run its checks.
-```
-
-```text
-Compare @previous.csv with @current.csv and summarize the important changes.
-```
-
-Type `@` in the editor to search for a file instead of entering its full path. When Pi finishes, review its response and any changed files. Use version control or backups for important work. For untrusted or unattended work, use a container or another sandbox. See [Security](security.md).
-
-## Continue later
-
-Pi saves sessions automatically. Exit Pi, then resume the most recent session for the same working folder with:
+Set an API key before launching pi:
 
 ```bash
-pi --continue
+export ANTHROPIC_API_KEY=sk-ant-...
+weavra
 ```
 
-Use `/resume` to choose another saved session. See [Continue or branch a session](sessions.md) for session naming, branching, compaction, export, and sharing.
+You can also run `/login` and select an API-key provider to store the key in `~/.weavra/agent/auth.json`.
+
+See [Providers](providers.md) for all supported providers, environment variables, and cloud-provider setup.
+
+## First session
+
+Once pi starts, type a request and press Enter:
+
+```text
+Summarize this repository and tell me how to run its checks.
+```
+
+By default, pi gives the model four tools:
+
+- `read` - read files
+- `write` - create or overwrite files
+- `edit` - patch files
+- `bash` - run shell commands
+
+Additional built-in read-only tools (`grep`, `find`, `ls`) are available through tool options. Pi runs in your current working directory and can modify files there. Use git or another checkpointing workflow if you want easy rollback.
+
+## Give pi project instructions
+
+Pi loads context files at startup. Add an `AGENTS.md` file to tell it how to work in a project:
+
+```markdown
+# Project Instructions
+
+- Run `npm run check` after code changes.
+- Do not run production migrations locally.
+- Keep responses concise.
+```
+
+Pi loads:
+
+- `~/.weavra/agent/AGENTS.md` for global instructions
+- `AGENTS.md` or `CLAUDE.md` from parent directories and the current directory
+
+If a directory contains `AGENTS.override.md`, Pi loads it instead of `AGENTS.md` or `CLAUDE.md` from that directory.
+
+Restart pi, or run `/reload`, after changing context files.
+
+## Common things to try
+
+### Reference files
+
+Type `@` in the editor to fuzzy-search files, or pass files on the command line:
+
+```bash
+weavra @README.md "Summarize this"
+weavra @src/app.ts @src/app.test.ts "Review these together"
+```
+
+Images or text can be pasted with Ctrl+V (Alt+V on Windows); images can also be dragged into supported terminals.
+
+### Run shell commands
+
+In interactive mode:
+
+```text
+!npm run lint
+```
+
+The command output is sent to the model. Use `!!command` to run a command without adding its output to the model context.
+
+### Switch models
+
+Use `/model` or Ctrl+L to choose a model for the current session. Press Ctrl+S in the model picker to save the highlighted model as the startup default. Use `/thinking` to choose a thinking level for the current session, or Ctrl+S in that picker to save the startup default thinking level. Use Shift+Tab to cycle thinking level. Use Ctrl+P / Shift+Ctrl+P to cycle through scoped models.
+
+### Continue later
+
+Sessions are saved automatically:
+
+```bash
+weavra -c                  # Continue most recent session
+weavra -r                  # Browse previous sessions
+weavra --name "my task"    # Set session display name at startup
+weavra --session <path|id> # Open a specific session
+```
+
+Inside pi, use `/resume`, `/new`, `/tree`, `/fork`, and `/clone` to manage sessions.
+
+### Non-interactive mode
+
+For one-shot prompts:
+
+```bash
+weavra -p "Summarize this codebase"
+cat README.md | weavra -p "Summarize this text"
+weavra -p @screenshot.png "What's in this image?"
+```
+
+Use `--mode json` for JSON event output or `--mode rpc` for process integration.
 
 ## Next steps
 
-- [Use Pi interactively](usage.md) to learn input, commands, shortcuts, and queued messages.
-- [Add instructions](configuration.md#context-files) that Pi should follow whenever it works in a folder.
-- [Choose a model and provider](models.md).
+- [Using Pi](usage.md) - interactive mode, slash commands, sessions, context files, and CLI reference.
+- [Providers](providers.md) - authentication and model setup.
+- [Settings](settings.md) - global and project configuration.
+- [Keybindings](keybindings.md) - shortcuts and customization.
+- [Pi Packages](packages.md) - install shared extensions, skills, prompts, and themes.
 
-### Choose how to customize Pi
-
-Start with the least powerful mechanism that meets your need:
-
-| Need | Start with |
-|---|---|
-| Give Pi persistent instructions for a folder | [`AGENTS.md`](configuration.md#context-files) |
-| Reuse a prompt from the `/` menu | [Prompt template](prompt-templates.md) |
-| Add task-specific instructions and supporting files | [Skill](skills.md) |
-| Add executable tools, commands, or event handlers | [Extension](extensions.md) |
-| Build a custom terminal component | [Terminal UI](tui.md) |
-| Connect an unsupported model service | [Custom provider](custom-provider.md) |
-| Install or distribute several resources | [Pi package](packages.md) |
-
-## Uninstall Pi
-
-If you installed Pi with npm, run:
-
-```bash
-npm uninstall -g @earendil-works/pi-coding-agent
-```
-
-If you used the installer, run it again and choose **Uninstall Pi**:
-
-```bash
-curl -fsSL https://pi.dev/install.sh | sh
-```
-
-If you installed Pi with Nix, run:
-
-```bash
-nix profile remove pi
-```
-
-None of these methods removes configuration, credentials, sessions, or installed Pi packages from `~/.pi/agent/`.
+Platform notes: [Windows](windows.md), [Termux](termux.md), [tmux](tmux.md), [Terminal setup](terminal-setup.md), [Shell aliases](shell-aliases.md).

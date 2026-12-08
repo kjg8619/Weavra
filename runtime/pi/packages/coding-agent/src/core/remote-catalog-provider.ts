@@ -7,11 +7,10 @@ import {
 	type Provider,
 	type RefreshModelsContext,
 } from "@earendil-works/pi-ai";
-import { VERSION } from "../config.ts";
+import { PRODUCT_VERSION } from "../config.ts";
 import { fetchWithRetry } from "../utils/management-http.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 
-const DEFAULT_CATALOG_BASE_URL = "https://pi.dev";
 const REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS = 4_000;
 export const REMOTE_CATALOG_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
 /**
@@ -50,7 +49,7 @@ function parseCatalog(providerId: string, value: unknown): AnyModel[] {
 		.map((model) => ({ ...model, provider: providerId }) as AnyModel);
 }
 
-/** Read a successful pi.dev catalog response. A missing or invalid Last-Modified header is 0. */
+/** Read a successful catalog response. A missing or invalid Last-Modified header is 0. */
 async function readCatalog(
 	providerId: string,
 	response: Response,
@@ -63,7 +62,7 @@ async function readCatalog(
 	};
 }
 
-/** Whether a pi.dev catalog is newer than the model data shipped with pi. */
+/** Whether a remote catalog is newer than the bundled model data. */
 function isNewer(lastModified: number | undefined, localGeneratedAt: number | undefined): boolean {
 	return localGeneratedAt === undefined || (lastModified !== undefined && lastModified > localGeneratedAt);
 }
@@ -72,27 +71,26 @@ function remoteModels(entry: ModelsStoreEntry | undefined, localGeneratedAt: num
 	return entry && isNewer(entry.lastModified, localGeneratedAt) ? entry.models : [];
 }
 
-/**
- * Request one provider's catalog from pi.dev. The User-Agent carries this pi's version, and pi.dev
- * serves the newest catalog published for a minimum version at or below it (see
- * `scripts/model-catalog-minimum-version.mjs` and `selectModelCatalog()` in
- * `scripts/model-catalog-protocol.ts`). So a client receives catalogs published after its release,
- * and those catalogs must work with this client's code.
- */
+/** URL that identifies one provider's catalog on an explicitly configured catalog service. */
+function catalogSource(providerId: string, catalogBaseUrl: string): string {
+	return new URL(`/api/models/providers/${encodeURIComponent(providerId)}`, catalogBaseUrl).href;
+}
+
+/** Request one provider's catalog from an explicitly configured catalog service. */
 function requestCatalog(
 	providerId: string,
 	catalogBaseUrl: string,
 	signal: AbortSignal,
 	validator?: string,
 ): Promise<Response> {
-	const url = new URL(`/api/models/providers/${encodeURIComponent(providerId)}`, catalogBaseUrl);
+	const url = new URL(catalogSource(providerId, catalogBaseUrl));
 	url.searchParams.set("types", REMOTE_CATALOG_MODEL_TYPES.join(","));
 	return fetchWithRetry(
 		url,
 		{
 			headers: {
 				accept: "application/json",
-				"User-Agent": getPiUserAgent(VERSION),
+				"User-Agent": getPiUserAgent(PRODUCT_VERSION),
 				...(validator ? { "if-none-match": validator } : {}),
 			},
 			signal,
@@ -107,13 +105,10 @@ export type PersonalizeCatalog = (
 	context: RefreshModelsContext,
 ) => Promise<readonly AnyModel[]>;
 
-/** Add a persisted pi.dev catalog overlay to a static built-in provider. */
-export function withRemoteCatalog(
-	provider: Provider,
-	catalogBaseUrl: string = DEFAULT_CATALOG_BASE_URL,
-	localGeneratedAt?: number,
-): Provider {
+/** Add a persisted, explicitly configured catalog overlay to a static built-in provider. */
+export function withRemoteCatalog(provider: Provider, catalogBaseUrl: string, localGeneratedAt?: number): Provider {
 	let dynamicModels: readonly AnyModel[] = [];
+	const source = catalogSource(provider.id, catalogBaseUrl);
 
 	return {
 		...provider,
@@ -123,10 +118,10 @@ export function withRemoteCatalog(
 				dynamicModels.filter((model) => isModelType(model, "chat")),
 			),
 		getAllModels: () => mergeModels(provider.getAllModels?.() ?? provider.getModels(), dynamicModels),
-		// pi.dev serves the catalog, so a stale provider login must not block or fail its refresh.
+		// The catalog service serves the catalog, so a stale provider login must not block or fail its refresh.
 		refreshModelsAuth: "configured",
 		refreshModels: async (context) => {
-			const stored = context.stored;
+			const stored = context.stored?.source === source ? context.stored : undefined;
 			const restored = remoteModels(stored, localGeneratedAt).filter((model) => model.provider === provider.id);
 			if (
 				!(await context.publish({
@@ -138,7 +133,7 @@ export function withRemoteCatalog(
 				return;
 			}
 			if (!context.allowNetwork || context.signal.aborted) return;
-			// Skip the request if pi.dev was checked less than REMOTE_CATALOG_REFRESH_INTERVAL_MS ago.
+			// Skip the request if the catalog was checked less than REMOTE_CATALOG_REFRESH_INTERVAL_MS ago.
 			// An entry without lastModified (saved by an older pi, or after a failed first request) is
 			// always refetched: remoteModels() ignores it, so waiting would leave the overlay empty.
 			if (
@@ -166,6 +161,7 @@ export function withRemoteCatalog(
 				await context.publish({
 					persist: {
 						...(stored ?? { models: [] }),
+						source,
 						checkedAt,
 						lastModified: 0,
 						etag: undefined,
@@ -176,12 +172,12 @@ export function withRemoteCatalog(
 			if (!response.ok) {
 				// Transient failure: the cached body and its validator stay valid, so keep the
 				// etag and let the next refresh revalidate instead of downloading the catalog.
-				await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt } });
+				await context.publish({ persist: { ...(stored ?? { models: [] }), source, checkedAt } });
 				throw new Error(`Model catalog request failed for ${provider.id}: ${response.status}`);
 			}
 			const catalog = await readCatalog(provider.id, response);
 			if (context.signal.aborted) return;
-			const entry: ModelsStoreEntry = { ...catalog, checkedAt };
+			const entry: ModelsStoreEntry = { ...catalog, source, checkedAt };
 			const published = remoteModels(entry, localGeneratedAt);
 			await context.publish({
 				persist: entry,
@@ -210,16 +206,16 @@ function migrateOpenRouterChatImageApi(models: readonly AnyModel[]): readonly An
 
 /**
  * Like `withRemoteCatalog`, but on each network refresh the catalog (built-in models plus a newer
- * pi.dev catalog) is passed through `personalize` and the result is saved. The saved entry holds
- * the personalized list, not the pi.dev catalog, and replaces the catalog, including offline.
+ * catalog from an explicitly configured service, if any) is passed through `personalize` and the
+ * result is saved. The saved entry holds the personalized list and replaces the catalog, including offline.
  * The refresh interval and etag revalidation are skipped. An empty list (nothing saved yet, or an
- * empty catalog saved by an older pi after a failed or missing pi.dev catalog) falls back to the
+ * empty catalog saved after a failed or missing remote catalog) falls back to the
  * built-in models.
  */
 export function withPersonalizedCatalog(
 	provider: Provider,
 	personalize: PersonalizeCatalog,
-	catalogBaseUrl: string = DEFAULT_CATALOG_BASE_URL,
+	catalogBaseUrl: string | undefined,
 	localGeneratedAt?: number,
 ): Provider {
 	let personalModels: readonly AnyModel[] = [];
@@ -245,13 +241,16 @@ export function withPersonalizedCatalog(
 			}
 			if (!context.allowNetwork || context.signal.aborted) return;
 
-			const response = await requestCatalog(provider.id, catalogBaseUrl, context.signal);
-			if (context.signal.aborted) return;
 			let remote: readonly AnyModel[] = [];
-			if (response.status !== 404 && response.status !== 501) {
-				if (!response.ok) throw new Error(`Model catalog request failed for ${provider.id}: ${response.status}`);
-				const catalog = await readCatalog(provider.id, response);
-				if (isNewer(catalog.lastModified, localGeneratedAt)) remote = migrateOpenRouterChatImageApi(catalog.models);
+			if (catalogBaseUrl !== undefined) {
+				const response = await requestCatalog(provider.id, catalogBaseUrl, context.signal);
+				if (context.signal.aborted) return;
+				if (response.status !== 404 && response.status !== 501) {
+					if (!response.ok) throw new Error(`Model catalog request failed for ${provider.id}: ${response.status}`);
+					const catalog = await readCatalog(provider.id, response);
+					if (isNewer(catalog.lastModified, localGeneratedAt))
+						remote = migrateOpenRouterChatImageApi(catalog.models);
+				}
 			}
 			const personalized = await personalize(mergeModels(builtinModels(), remote), context);
 			if (context.signal.aborted) return;

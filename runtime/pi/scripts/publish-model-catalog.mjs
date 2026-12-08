@@ -1,71 +1,35 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
-import {
-	mkdtempSync,
-	readFileSync,
-	readdirSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
-import {
-	compareModelCatalogPiVersions,
-	getModelCatalogArtifactKey,
-	getModelCatalogProviderKey,
-	MODEL_CATALOG_INDEX_KEY,
-	MODEL_CATALOG_PREFIX,
-	MODEL_CATALOG_SCHEMA_VERSION,
-	parseModelCatalogIndex,
-} from "./model-catalog-protocol.ts";
+import { MODEL_CATALOG_SCHEMA_VERSION } from "./model-catalog-protocol.ts";
 import { MINIMUM_PI_VERSION } from "./model-catalog-minimum-version.mjs";
 
-// The storage layout, index format, and version ordering are defined in
-// model-catalog-protocol.ts, which pi.dev shares to serve these artifacts.
-const JSON_CONTENT_TYPE = "application/json; charset=utf-8";
-const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
-const INDEX_CACHE_CONTROL = "no-store";
+// Weavra has no independent catalog hosting: this script validates a local bundle only.
 const REQUIRED_PROVIDERS = ["anthropic", "openai", "openrouter"];
 const MINIMUM_MODEL_COUNT = 500;
 const MODEL_TYPES = ["chat", "image", "classifier"];
 
 function parseArgs(args) {
-	const options = {
-		input: undefined,
-		bucket: undefined,
-		endpoint: undefined,
-		sourceCommit: undefined,
-		dryRun: false,
-	};
-
+	if (!args.includes("--dry-run")) {
+		throw new Error("Weavra model catalog publication is unavailable: no independent release infrastructure is configured. Use --dry-run for local catalog validation.");
+	}
+	const options = { input: undefined, sourceCommit: undefined };
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
-		if (arg === "--dry-run") {
-			options.dryRun = true;
-			continue;
-		}
-		if (arg === "--input" || arg === "--bucket" || arg === "--endpoint" || arg === "--source-commit") {
+		if (arg === "--dry-run") continue;
+		if (arg === "--input" || arg === "--source-commit") {
 			const value = args[++index];
 			if (!value) throw new Error(`${arg} requires a value`);
-			options[
-				{
-					"--input": "input",
-					"--bucket": "bucket",
-					"--endpoint": "endpoint",
-					"--source-commit": "sourceCommit",
-				}[arg]
-			] = value;
+			options[arg === "--input" ? "input" : "sourceCommit"] = value;
 			continue;
 		}
 		throw new Error(`Unknown argument: ${arg}`);
 	}
-
 	if (!options.input) throw new Error("--input is required");
-	if (!options.dryRun && !options.bucket) throw new Error("--bucket is required when publishing");
-	if (!options.dryRun && !options.endpoint) throw new Error("--endpoint is required when publishing");
 	return options;
 }
 
@@ -180,85 +144,6 @@ function gitSourceCommit() {
 	return result.stdout.trim();
 }
 
-function aws(args, { allowNotFound = false } = {}) {
-	const result = spawnSync("aws", args, {
-		encoding: "utf8",
-		env: {
-			...process.env,
-			AWS_DEFAULT_REGION: process.env.AWS_DEFAULT_REGION || "auto",
-			AWS_EC2_METADATA_DISABLED: "true",
-		},
-	});
-	if (result.error) throw result.error;
-	if (result.status === 0) return true;
-	const message = `${result.stdout}\n${result.stderr}`.trim();
-	if (allowNotFound && /(?:404|NoSuchKey|Not Found)/i.test(message)) return false;
-	throw new Error(`aws ${args.slice(0, 2).join(" ")} failed:\n${message}`);
-}
-
-function downloadIndex(bucket, endpoint, outputPath) {
-	return aws(
-		[
-			"s3",
-			"cp",
-			`s3://${bucket}/${MODEL_CATALOG_INDEX_KEY}`,
-			outputPath,
-			"--endpoint-url",
-			endpoint,
-			"--only-show-errors",
-		],
-		{ allowNotFound: true },
-	);
-}
-
-function uploadJson(bucket, endpoint, sourcePath, key, cacheControl) {
-	aws([
-		"s3",
-		"cp",
-		sourcePath,
-		`s3://${bucket}/${key}`,
-		"--endpoint-url",
-		endpoint,
-		"--content-type",
-		JSON_CONTENT_TYPE,
-		"--cache-control",
-		cacheControl,
-		"--only-show-errors",
-	]);
-}
-
-// Validate with the same parser pi.dev uses, but keep the stored entries so
-// the publication metadata of existing revisions is preserved.
-function validateIndex(index) {
-	parseModelCatalogIndex(index);
-	return index;
-}
-
-function buildIndex(existingIndex, publication) {
-	const entry = {
-		minimumPiVersion: MINIMUM_PI_VERSION,
-		revision: publication.revision,
-		sourceCommit: publication.sourceCommit,
-		publishedAt: new Date().toISOString(),
-		providerCount: publication.providerCount,
-		modelCount: publication.modelCount,
-		chatModelCount: publication.chatModelCount,
-		imageModelCount: publication.imageModelCount,
-		classifierModelCount: publication.classifierModelCount,
-		totalModelCount: publication.totalModelCount,
-		modelTypes: publication.modelTypes,
-	};
-	const catalogs = (existingIndex?.catalogs || [])
-		.filter((catalog) => catalog.minimumPiVersion !== MINIMUM_PI_VERSION)
-		.concat(entry)
-		.sort((left, right) => compareModelCatalogPiVersions(left.minimumPiVersion, right.minimumPiVersion));
-	return validateIndex({
-		schemaVersion: MODEL_CATALOG_SCHEMA_VERSION,
-		defaultRevision: publication.revision,
-		catalogs,
-	});
-}
-
 async function main() {
 	const options = parseArgs(process.argv.slice(2));
 	const inputDir = resolve(options.input);
@@ -281,46 +166,7 @@ async function main() {
 	writeFileSync(join(inputDir, "publication.json"), `${JSON.stringify(publication, null, 2)}\n`);
 
 	console.log(JSON.stringify(publication, null, 2));
-	if (options.dryRun) {
-		console.log(`Validated model catalog at ${inputDir}; no objects uploaded.`);
-		return;
-	}
-
-	const temporaryDir = mkdtempSync(join(tmpdir(), "pi-model-catalog-"));
-	try {
-		const currentIndexPath = join(temporaryDir, "index-current.json");
-		const hasCurrentIndex = downloadIndex(options.bucket, options.endpoint, currentIndexPath);
-		const currentIndex = hasCurrentIndex ? validateIndex(readJson(currentIndexPath)) : undefined;
-		const currentEntry = currentIndex?.catalogs.find(
-			(catalog) => catalog.minimumPiVersion === MINIMUM_PI_VERSION,
-		);
-		if (currentIndex?.defaultRevision === bundle.revision && currentEntry?.revision === bundle.revision) {
-			console.log(`Model catalog ${bundle.revision} is already current; no objects uploaded.`);
-			return;
-		}
-
-		const revision = bundle.revision;
-		const uploads = [
-			[bundle.modelsPath, getModelCatalogArtifactKey(revision, "models.json")],
-			[bundle.allModelsPath, getModelCatalogArtifactKey(revision, "models.all.json")],
-			[bundle.providerIndexPath, getModelCatalogArtifactKey(revision, "providers.json")],
-			...bundle.providerIds.flatMap((providerId) => [
-				[join(bundle.providersDir, `${providerId}.json`), getModelCatalogProviderKey(revision, providerId, "legacy")],
-				[join(bundle.providersDir, `${providerId}.all.json`), getModelCatalogProviderKey(revision, providerId, "typed")],
-			]),
-		];
-		for (const [sourcePath, key] of uploads) {
-			uploadJson(options.bucket, options.endpoint, sourcePath, key, IMMUTABLE_CACHE_CONTROL);
-		}
-
-		const nextIndex = buildIndex(currentIndex, publication);
-		const nextIndexPath = join(temporaryDir, "index-next.json");
-		writeFileSync(nextIndexPath, `${JSON.stringify(nextIndex, null, 2)}\n`);
-		uploadJson(options.bucket, options.endpoint, nextIndexPath, MODEL_CATALOG_INDEX_KEY, INDEX_CACHE_CONTROL);
-		console.log(`Published ${revision} to s3://${options.bucket}/${MODEL_CATALOG_PREFIX}/revisions/${revision}`);
-	} finally {
-		rmSync(temporaryDir, { recursive: true, force: true });
-	}
+	console.log(`Validated model catalog at ${inputDir}; no objects uploaded.`);
 }
 
 main().catch((error) => {

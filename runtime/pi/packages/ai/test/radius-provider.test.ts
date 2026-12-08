@@ -38,25 +38,24 @@ function radiusConfig(): RadiusGatewayConfig {
 	};
 }
 
+const GATEWAY = "https://radius.example";
+const SOURCE = `${GATEWAY}/v1/config`;
+
 afterEach(() => {
 	vi.restoreAllMocks();
 });
 
 describe("Radius provider catalogs", () => {
-	it("ships a static public catalog for the default gateway", () => {
-		const provider = radiusProvider();
-		expect(provider.getModels().length).toBeGreaterThan(0);
-		expect(provider.getModels()).toContainEqual(
-			expect.objectContaining({ id: "balanced", provider: "radius", api: "pi-messages" }),
-		);
+	it("requires an explicit gateway: Weavra ships no default vendor gateway", () => {
+		expect(() => radiusProvider({ gateway: "" })).toThrow("An explicit Radius gateway is required");
 	});
 
-	it("does not apply the public Radius catalog to custom gateways", () => {
+	it("ships no vendor catalog before the explicit gateway's catalog loads", () => {
 		const provider = radiusProvider({ id: "radius-dev", gateway: "http://localhost:8788" });
 		expect(provider.getModels()).toEqual([]);
 	});
 
-	it("replaces the static public catalog with refreshed models", async () => {
+	it("loads refreshed models from the explicit gateway", async () => {
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(
 			new Response(JSON.stringify(radiusConfig()), {
 				status: 200,
@@ -66,7 +65,7 @@ describe("Radius provider catalogs", () => {
 		const credentials = new InMemoryCredentialStore();
 		await credentials.modify("radius", async () => ({ type: "api_key", key: "radius-key" }));
 		const models = createModels({ credentials });
-		models.setProvider(radiusProvider());
+		models.setProvider(radiusProvider({ gateway: GATEWAY }));
 
 		const result = await models.refresh({ providers: ["radius"] });
 
@@ -77,24 +76,41 @@ describe("Radius provider catalogs", () => {
 			contextWindow: 424242,
 		});
 		expect(models.getModel("radius", "organization-only")).toBeDefined();
-		// Models disabled by the organization must not reappear from the shipped catalog.
 		expect(models.getModels("radius").map((model) => model.id)).toEqual(["balanced", "organization-only"]);
 	});
 
-	it("replaces the static public catalog with a cached catalog without network access", async () => {
+	it("restores a catalog cached for the same gateway without network access", async () => {
 		const store = new InMemoryModelsStore();
 		await store.write("radius", {
 			models: getRadiusModelsFromConfig("radius", radiusConfig()),
+			source: SOURCE,
 			checkedAt: Date.now(),
 		});
 		const models = createModels({ modelsStore: store });
-		models.setProvider(radiusProvider());
+		models.setProvider(radiusProvider({ gateway: GATEWAY }));
 
 		await models.refresh({ providers: ["radius"], allowNetwork: false });
 
 		expect(models.getModel("radius", "balanced")?.name).toBe("Fresh Balanced");
 		expect(models.getModel("radius", "organization-only")).toBeDefined();
 		expect(models.getModels("radius").map((model) => model.id)).toEqual(["balanced", "organization-only"]);
+	});
+
+	it("ignores a cached catalog that another or no gateway produced", async () => {
+		for (const source of [undefined, "https://other.example/v1/config"]) {
+			const store = new InMemoryModelsStore();
+			await store.write("radius", {
+				models: getRadiusModelsFromConfig("radius", radiusConfig()),
+				...(source === undefined ? {} : { source }),
+				checkedAt: Date.now(),
+			});
+			const models = createModels({ modelsStore: store });
+			models.setProvider(radiusProvider({ gateway: GATEWAY }));
+
+			await models.refresh({ providers: ["radius"], allowNetwork: false });
+
+			expect(models.getModels("radius")).toEqual([]);
+		}
 	});
 
 	it("exposes no models when the organization disabled all of them", async () => {
@@ -107,7 +123,7 @@ describe("Radius provider catalogs", () => {
 		const credentials = new InMemoryCredentialStore();
 		await credentials.modify("radius", async () => ({ type: "api_key", key: "radius-key" }));
 		const models = createModels({ credentials });
-		models.setProvider(radiusProvider());
+		models.setProvider(radiusProvider({ gateway: GATEWAY }));
 
 		const result = await models.refresh({ providers: ["radius"] });
 
@@ -159,7 +175,7 @@ describe("Radius provider catalogs", () => {
 		const credentials = new InMemoryCredentialStore();
 		await credentials.modify("radius", async () => ({ type: "api_key", key: "radius-key" }));
 		const models = createModels({ credentials, modelsStore: store });
-		models.setProvider(radiusProvider());
+		models.setProvider(radiusProvider({ gateway: GATEWAY }));
 
 		await models.refresh({ providers: ["radius"] });
 
@@ -185,7 +201,7 @@ describe("Radius provider catalogs", () => {
 
 		// Restores classifiers from cache without network access.
 		const cachedModels = createModels({ credentials, modelsStore: store });
-		cachedModels.setProvider(radiusProvider());
+		cachedModels.setProvider(radiusProvider({ gateway: GATEWAY }));
 		await cachedModels.refresh({ providers: ["radius"], allowNetwork: false });
 		expect(cachedModels.getModelOfType("classifier", "radius", "jev-latest")).toEqual(
 			getRadiusAllModelsFromConfig("radius", config).find((m) => m.id === "jev-latest"),
@@ -244,7 +260,7 @@ describe("Radius provider catalogs", () => {
 		const credentials = new InMemoryCredentialStore();
 		await credentials.modify("radius", async () => ({ type: "api_key", key: "radius-key" }));
 		const models = createModels({ credentials, modelsStore: store });
-		models.setProvider(radiusProvider());
+		models.setProvider(radiusProvider({ gateway: GATEWAY }));
 
 		await models.refresh({ providers: ["radius"] });
 
@@ -269,7 +285,7 @@ describe("Radius provider catalogs", () => {
 
 		// Restores image models from cache without network access.
 		const cachedModels = createModels({ credentials, modelsStore: store });
-		cachedModels.setProvider(radiusProvider());
+		cachedModels.setProvider(radiusProvider({ gateway: GATEWAY }));
 		await cachedModels.refresh({ providers: ["radius"], allowNetwork: false });
 		expect(cachedModels.getModelOfType("image", "radius", "nano-banana")).toEqual(
 			getRadiusAllModelsFromConfig("radius", config).find((m) => m.id === "nano-banana"),
@@ -304,7 +320,7 @@ describe("Radius provider catalogs", () => {
 		const credentials = new InMemoryCredentialStore();
 		await credentials.modify("radius", async () => ({ type: "api_key", key: "radius-key" }));
 		const models = createModels({ credentials });
-		models.setProvider(radiusProvider());
+		models.setProvider(radiusProvider({ gateway: GATEWAY }));
 
 		await models.refresh({ providers: ["radius"] });
 
@@ -317,83 +333,26 @@ describe("Radius provider catalogs", () => {
 });
 
 describe("Radius catalog generation", () => {
-	function emptySources(radius: Awaited<ReturnType<typeof fetchRadiusCatalog>>) {
-		return {
-			modelsDev: {},
-			modelsDevDecisions: {},
-			openRouter: { chat: [], images: [], classifiers: [] },
-			aiGateway: { chat: [], classifiers: [] },
-			nvidiaModelIds: new Map<string, string>(),
-			radius,
-		};
-	}
-
-	it("succeeds with empty image and classifier lists when /v1/config omits them", async () => {
-		vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			new Response(JSON.stringify(radiusConfig()), {
-				status: 200,
-				headers: { "content-type": "application/json" },
-			}),
-		);
-
+	it("ships no vendor Radius catalog and makes no request", async () => {
+		const fetchMock = vi.spyOn(globalThis, "fetch");
 		const radius = await fetchRadiusCatalog();
-		const built = buildCatalog([radiusCatalogDefinition], emptySources(radius), true).radius;
+		const built = buildCatalog(
+			[radiusCatalogDefinition],
+			{
+				modelsDev: {},
+				modelsDevDecisions: {},
+				openRouter: { chat: [], images: [], classifiers: [] },
+				aiGateway: { chat: [], classifiers: [] },
+				nvidiaModelIds: new Map<string, string>(),
+				radius,
+			},
+			true,
+		).radius;
 
-		expect(built.chat.map((model) => model.id)).toEqual(["balanced", "organization-only"]);
+		expect(radius).toEqual({ chat: [], images: [], classifiers: [] });
+		expect(built.chat).toEqual([]);
 		expect(built.image).toEqual([]);
 		expect(built.classifier).toEqual([]);
-	});
-
-	it("includes decision and image models when /v1/config returns them", async () => {
-		const config: RadiusGatewayConfig = {
-			...radiusConfig(),
-			decision: [
-				{
-					id: "jev-latest",
-					name: "TypeSafe: Jev Latest",
-					input: ["text"],
-					cost: { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0 },
-					contextWindow: 262144,
-				},
-			],
-			images: [
-				{
-					id: "nano-banana",
-					name: "Nano Banana",
-					input: ["text", "image"],
-					output: ["image", "text"],
-					cost: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0.083333 },
-				},
-			],
-		};
-		vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			new Response(JSON.stringify(config), {
-				status: 200,
-				headers: { "content-type": "application/json" },
-			}),
-		);
-
-		const radius = await fetchRadiusCatalog();
-		const built = buildCatalog([radiusCatalogDefinition], emptySources(radius), true).radius;
-
-		expect(built.chat.map((model) => model.id)).toEqual(["balanced", "organization-only"]);
-		expect(built.classifier).toEqual([
-			expect.objectContaining({
-				id: "jev-latest",
-				type: "classifier",
-				api: "pi-decision",
-				provider: "radius",
-				baseUrl: "https://radius.example/v1",
-			}),
-		]);
-		expect(built.image).toEqual([
-			expect.objectContaining({
-				id: "nano-banana",
-				type: "image",
-				api: "pi-image",
-				provider: "radius",
-				baseUrl: "https://radius.example/v1",
-			}),
-		]);
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 });

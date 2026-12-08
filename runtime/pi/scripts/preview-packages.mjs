@@ -13,7 +13,7 @@ import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { execNpmSync } from "./npm-command.mjs";
-import { getPublicWorkspacePackages } from "./release-packages.mjs";
+import { getRuntimeArtifactPackages } from "./release-packages.mjs";
 
 const BASE_URL = "https://pkg.earendil.com";
 const FULL_SHA = /^[0-9a-f]{40}$/;
@@ -37,7 +37,7 @@ async function pack(argv) {
 	});
 	assertSha(values.sha);
 	const sha = values.sha;
-	const packages = getPublicWorkspacePackages().filter((pkg) => !EXCLUDED.has(pkg.name));
+	const packages = getRuntimeArtifactPackages().filter((pkg) => !EXCLUDED.has(pkg.name));
 	const names = new Set(packages.map((pkg) => pkg.name));
 	const outDir = resolve(values.out);
 	await mkdir(outDir, { recursive: true });

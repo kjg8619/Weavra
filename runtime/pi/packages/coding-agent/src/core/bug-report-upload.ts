@@ -17,7 +17,9 @@ export async function uploadBugReport(
 	for (const file of bugReportFiles(bundle)) {
 		body.append(file.name, new Blob([file.data], { type: file.contentType }), file.name);
 	}
-	const response = await fetch(new URL("/v1/bug-reports", options.gatewayUrl ?? getRadiusGatewayUrl()), {
+	const gatewayUrl = options.gatewayUrl ?? getRadiusGatewayUrl();
+	if (!gatewayUrl) throw new Error("Bug report upload is unavailable: no Radius gateway is configured.");
+	const response = await fetch(new URL("/v1/bug-reports", gatewayUrl), {
 		method: "POST",
 		headers: options.token ? { Authorization: `Bearer ${options.token}` } : undefined,
 		body,

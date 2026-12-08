@@ -1,10 +1,3 @@
-import {
-	DEFAULT_RADIUS_GATEWAY,
-	getRadiusClassifierModelsFromConfig,
-	getRadiusImageModelsFromConfig,
-	getRadiusModelsFromConfig,
-	loadRadiusGatewayConfig,
-} from "../../src/providers/radius-config.ts";
 import type { ClassifierModel, ImageModel, Model } from "../../src/types.ts";
 import {
 	MODELS_DEV_DECISIONS_URL,
@@ -54,15 +47,9 @@ async function fetchNvidiaModelIds(): Promise<Map<string, string>> {
 	return modelIds;
 }
 
+// Weavra has no default Radius gateway and Radius is not a built-in provider, so no vendor catalog is shipped.
 export async function fetchRadiusCatalog(): Promise<RadiusCatalog> {
-	const config = await loadRadiusGatewayConfig(DEFAULT_RADIUS_GATEWAY);
-	const chat = getRadiusModelsFromConfig("radius", config);
-	if (chat.length === 0) throw new Error("Radius API returned no models");
-	return {
-		chat,
-		images: getRadiusImageModelsFromConfig("radius", config),
-		classifiers: getRadiusClassifierModelsFromConfig("radius", config),
-	};
+	return { chat: [], images: [], classifiers: [] };
 }
 
 /**
