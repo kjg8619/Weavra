@@ -25,7 +25,9 @@ import * as Schema from "effect/Schema";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
+import { WorkspaceExecutionOwnership } from "./WorkspaceExecutionOwnership.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
+import * as Option from "effect/Option";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
 
@@ -173,6 +175,7 @@ export const make = Effect.gen(function* () {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+  const ownership = yield* Effect.serviceOption(WorkspaceExecutionOwnership);
   const isServerInternalPath = yield* makeIsServerInternalPath;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
@@ -603,11 +606,10 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath, realTargetPath };
   });
 
-  const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
-    "WorkspaceFileSystem.writeFile",
-  )(function* (input) {
-    yield* knownWorkspaces.assertContains(input.cwd);
-    const target = yield* resolveWriteTarget(input);
+  const writeResolvedFile = Effect.fn("WorkspaceFileSystem.writeResolvedFile")(function* (
+    input: ProjectWriteFileInput,
+    target: Effect.Success<ReturnType<typeof resolveWriteTarget>>,
+  ) {
     const realTargetPath = target.realTargetPath;
     const replacesFile = yield* fileSystem
       .exists(realTargetPath)
@@ -659,6 +661,40 @@ export const make = Effect.gen(function* () {
       yield* workspaceEntries.refresh(input.cwd);
     }
     return { relativePath: target.relativePath };
+  });
+
+  const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
+    "WorkspaceFileSystem.writeFile",
+  )(function* (input) {
+    yield* knownWorkspaces.assertContains(input.cwd);
+    const target = yield* resolveWriteTarget(input);
+    const write = writeResolvedFile(input, target);
+    if (Option.isNone(ownership)) return yield* write;
+    return yield* ownership.value
+      .withOperation(
+        {
+          cwd: input.cwd,
+          kind: "write",
+          additionalPaths: [target.realTargetPath],
+          sharedMetadataTarget: target.realTargetPath,
+        },
+        write,
+      )
+      .pipe(
+        Effect.catchTags({
+          WorkspaceOwnershipError: (cause) =>
+            Effect.fail(
+              new WorkspaceFileSystemOperationError({
+                workspaceRoot: input.cwd,
+                relativePath: input.relativePath,
+                resolvedPath: target.realTargetPath,
+                operationPath: target.realTargetPath,
+                operation: "write-file",
+                cause,
+              }),
+            ),
+        }),
+      );
   });
 
   return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });

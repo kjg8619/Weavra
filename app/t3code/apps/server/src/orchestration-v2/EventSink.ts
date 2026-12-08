@@ -26,6 +26,10 @@ import * as Semaphore from "effect/Semaphore";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import {
+  currentTaskAnalysis,
+  QueuedOwnershipSequence,
+} from "../workspace/WorkspaceExecutionOwnership.ts";
 import * as SqlError from "effect/sql/SqlError";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
@@ -45,6 +49,7 @@ export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>
   {
     eventCount: Schema.Number,
     commandId: Schema.optional(CommandId),
+    taskConflict: Schema.optionalKey(Schema.Literals(["stale-revision", "message-id"])),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -68,6 +73,7 @@ export class EventSinkStreamError extends Schema.TaggedError<EventSinkStreamErro
   }
 }
 
+const isEventSinkWriteError = Schema.is(EventSinkWriteError);
 export const EventSinkV2Error = Schema.Union([EventSinkWriteError, EventSinkStreamError]);
 export type EventSinkV2Error = typeof EventSinkV2Error.Type;
 
@@ -212,6 +218,14 @@ export interface EventSinkV2Shape {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
     readonly commandType: string;
+    readonly taskFingerprint?: string;
+    readonly expectedTaskRevision?: {
+      readonly taskId: string;
+      readonly environmentId: string;
+      readonly projectId: string;
+      readonly revision: number;
+    };
+    readonly unusedTaskMessageId?: string;
     readonly acceptedAt: DateTime.Utc;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
@@ -463,6 +477,55 @@ const layerBase: Layer.Layer<
         yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
           concurrency: 1,
         });
+        const inheritedOwnershipSequence = yield* QueuedOwnershipSequence;
+        const analysis = yield* currentTaskAnalysis;
+        for (const { event } of storedEvents) {
+          if (
+            (event.type !== "run.created" && event.type !== "run.updated") ||
+            (event.payload.status !== "queued" && event.payload.status !== "starting")
+          )
+            continue;
+          yield* sql`
+            INSERT INTO weavra_run_admission (run_id, ownership_sequence)
+            VALUES (${event.payload.id}, COALESCE(${inheritedOwnershipSequence ?? null},
+              (SELECT COALESCE(MAX(sequence), 0) FROM weavra_ownership_changes)))
+            ON CONFLICT(run_id) DO NOTHING
+          `;
+          if (event.type === "run.created" && analysis !== undefined) {
+            const admitted = yield* sql`
+              INSERT INTO weavra_analysis_admission (run_id, task_id, generation, expected_revision)
+              SELECT ${event.payload.id}, task.task_id, task.generation, task.revision
+              FROM projection_weavra_tasks AS task
+              JOIN workspace_execution_ownership AS owner
+                ON owner.environment_id = task.environment_id
+                AND owner.canonical_cwd = task.canonical_cwd
+                AND owner.task_id = task.task_id
+                AND owner.generation = task.generation
+              JOIN orchestration_v2_projection_threads AS thread
+                ON thread.thread_id = task.thread_id AND thread.project_id = task.project_id
+              JOIN projection_projects AS project ON project.project_id = thread.project_id
+              WHERE task.task_id = ${analysis.taskId}
+                AND task.thread_id = ${event.threadId}
+                AND thread.deleted_at IS NULL AND project.deleted_at IS NULL
+                AND project.workspace_root = json_extract(task.task_json, '$.target.workspaceRoot')
+                AND json_extract(thread.payload_json, '$.worktreePath')
+                    IS json_extract(task.task_json, '$.target.worktreePath')
+                AND task.revision = ${analysis.expectedRevision}
+                AND task.generation = ${analysis.generation}
+                AND task.phase = 'analysis'
+                AND task.ownership_state = 'analysis'
+                AND owner.state = 'analysis'
+                AND owner.pending_execution_id IS NULL
+                AND json_extract(task.task_json, '$.execution.confirmCommandId') IS NULL
+              RETURNING run_id
+            `;
+            if (admitted.length !== 1)
+              return yield* new EventSinkWriteError({
+                eventCount: storedEvents.length,
+                taskConflict: "stale-revision",
+              });
+          }
+        }
         const sequence = storedEvents.at(-1)?.sequence;
         if (sequence !== undefined) {
           const batch = yield* CurrentProviderBatch;
@@ -803,10 +866,13 @@ const layerBase: Layer.Layer<
     const commitCommandEffect = Effect.fn("orchestrationV2.EventSink.commitCommand")(function* (
       input: Parameters<EventSinkV2Shape["commitCommand"]>[0],
     ) {
+      const taskFingerprint =
+        input.taskFingerprint === undefined ? {} : { taskFingerprint: input.taskFingerprint };
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
           const reserved = yield* commandReceipts.insertIfAbsent({
+            ...taskFingerprint,
             commandId: input.commandId,
             threadId: input.threadId,
             commandType: input.commandType,
@@ -818,6 +884,41 @@ const layerBase: Layer.Layer<
           if (!reserved) {
             const existing = yield* existingCommandResult(input.commandId);
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
+          }
+
+          if (input.expectedTaskRevision !== undefined) {
+            const expected = input.expectedTaskRevision;
+            const [task] = yield* sql<{ readonly revision: number }>`
+              SELECT task.revision FROM projection_weavra_tasks AS task
+              JOIN orchestration_v2_projection_threads AS thread
+                ON thread.thread_id = task.thread_id AND thread.project_id = task.project_id
+              JOIN projection_projects AS project ON project.project_id = thread.project_id
+              WHERE task.task_id = ${expected.taskId}
+                AND task.environment_id = ${expected.environmentId}
+                AND task.project_id = ${expected.projectId}
+                AND task.thread_id = ${input.threadId}
+                AND thread.deleted_at IS NULL AND project.deleted_at IS NULL
+            `;
+            if (task?.revision !== expected.revision) {
+              return yield* new EventSinkWriteError({
+                eventCount: input.events.length,
+                commandId: input.commandId,
+                taskConflict: "stale-revision",
+              });
+            }
+          }
+
+          if (input.unusedTaskMessageId !== undefined) {
+            const [existing] = yield* sql`
+              SELECT message_id FROM orchestration_v2_projection_messages
+              WHERE message_id = ${input.unusedTaskMessageId}
+            `;
+            if (existing !== undefined)
+              return yield* new EventSinkWriteError({
+                eventCount: input.events.length,
+                commandId: input.commandId,
+                taskConflict: "message-id",
+              });
           }
 
           // Planning does not lock the source. Once deletion commits, maintenance
@@ -876,6 +977,7 @@ const layerBase: Layer.Layer<
           const outcomes = yield* applyStoredEvents(storedEvents);
           yield* effectOutbox.enqueue(input.effects);
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
+            ...taskFingerprint,
             commandId: input.commandId,
             threadId: input.threadId,
             commandType: input.commandType,
@@ -1269,13 +1371,14 @@ const layerBase: Layer.Layer<
         ),
       commitCommand: (input) =>
         commitCommandEffect(input).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({
-                commandId: input.commandId,
-                eventCount: input.events.length,
-                cause,
-              }),
+          Effect.mapError((cause) =>
+            isEventSinkWriteError(cause)
+              ? cause
+              : new EventSinkWriteError({
+                  commandId: input.commandId,
+                  eventCount: input.events.length,
+                  cause,
+                }),
           ),
         ),
       commitRejectedCommand: (input) =>

@@ -3,12 +3,14 @@ import { it as effectIt } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { CommandAvailability, WindowsShellEnvironment } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Path from "effect/Path";
 import * as FileSystem from "effect/FileSystem";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Observe the existing synchronous shell probe without launching the user's login shell.
 import * as NodeChildProcess from "node:child_process";
 import { assert, vi } from "vite-plus/test";
 
-import { fixPath, refreshWindowsPath } from "./os-jank.ts";
+import { fixPath, refreshWindowsPath, resolveBaseDir } from "./os-jank.ts";
 
 vi.mock("node:child_process", { spy: true });
 
@@ -151,4 +153,36 @@ effectIt.effect("adds a directory an installer wrote to the registry after launc
 
     assert.deepEqual(env, { PATH: `C:\\Tools;C:\\Windows;${installed}` });
   }),
+);
+
+effectIt.effect(
+  "isolates default app state while preserving explicit homes and raw precedence",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const cases: ReadonlyArray<{
+        env: Record<string, string>;
+        raw?: string;
+        expected: string;
+      }> = [
+        { env: {}, expected: path.join(yield* HostProcess.HomeDirectory, ".weavra", "app") },
+        { env: { WEAVRA_HOME: "/product" }, expected: path.resolve("/product/app") },
+        {
+          env: { WEAVRA_APP_HOME: "/canonical", T3CODE_HOME: "/legacy" },
+          expected: path.resolve("/canonical"),
+        },
+        {
+          env: { WEAVRA_APP_HOME: "/canonical", T3CODE_HOME: "/legacy" },
+          raw: "/explicit",
+          expected: path.resolve("/explicit"),
+        },
+        { env: { T3CODE_HOME: "/legacy" }, expected: path.resolve("/legacy") },
+      ];
+      for (const { env, raw, expected } of cases) {
+        const actual = yield* resolveBaseDir(raw).pipe(
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+        );
+        assert.equal(actual, expected);
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

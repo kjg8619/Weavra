@@ -1,20 +1,15 @@
 # Mobile notifications
 
-Get push alerts, Live Activities, and home-screen widgets on iOS and Android when agents finish, fail, or need your approval or input.
+Weavra has no hosted push service. **Settings → Notifications** can display or
+request device notification permission, but permission alone does not enable
+remote delivery.
 
-## Prerequisites
+Remote alerts for completion, failure, approvals and input requests, including
+ongoing Android activity and iOS Live Activity delivery, are unavailable.
+Direct LAN or Tailscale pairing does not provide background push delivery.
 
-- Sign in to **T3 Connect** on both your phone and host machine (direct/Tailscale connections alone do not deliver background push notifications).
-- Enable **Publish agent activity** in **Settings → Sharing & access** on the host.
-- Enable **Device Notifications** in **Settings → Notifications** on mobile (Android requires Android 7.0+ and Google Play services).
+Keep the app open and connected to inspect live work. There is no hosted
+foreground suppression or cross-device alert behavior to configure.
 
-## Live updates and widgets
-
-- **Live progress**: Enable **Live Activity Updates** (iOS), **Agent Live Updates** (Android 16+, check **Live Update Settings** if missing), or **Ongoing Agent Activity** (older Android). Finished results stay visible for up to 15 minutes.
-- **Silent live updates (Android 8+)**: Keep **Ongoing agent activity** on and disable **Agent alerts** in Android system notification settings.
-- **iOS widget**: Add the **Agent Activity** widget to your Home Screen or Lock Screen (refreshes when you open T3; marks unfinished work stale after 10 minutes).
-
-## Notes
-
-- Ordinary alerts are muted while the mobile app is in the foreground, though viewing a thread on another device does not silence your phone.
-- Force-stopping T3 Code in Android system Settings pauses push delivery until you reopen the app.
+Device permission and Android notification channels remain controlled by system
+Settings. Local preferences do not create a remote notification or OTA service.

@@ -33,6 +33,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+import { QueuedOwnershipSequence } from "../workspace/WorkspaceExecutionOwnership.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -127,38 +128,45 @@ export const layerExecutor: Layer.Layer<
       runId: RunId,
       willRetry: boolean,
     ) =>
-      providerTurnStart.start({ threadId: effect.threadId, runId, willRetry }).pipe(
-        Effect.catchCauseIf(
-          (cause) => !willRetry && !Cause.hasInterruptsOnly(cause),
-          (cause) =>
-            Effect.logWarning(
-              "Last run start attempt failed",
-              { effectId: effect.id, effectType: effect.request.type, runId },
-              cause,
-            ).pipe(
-              Effect.andThen(
-                Effect.suspend(() => {
-                  const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
-                  // A failed read cannot identify the attempt. Keep retry ownership
-                  // rather than settling whichever attempt happens to be current.
-                  if (
-                    !ProviderTurnStartService.isProviderTurnStartError(failure) ||
-                    failure.attemptId === undefined ||
-                    failure.rootNodeId === undefined
-                  ) {
-                    return Effect.failCause(cause);
-                  }
-                  return providerTurnStart.failStartingRun({
-                    threadId: effect.threadId,
-                    runId,
-                    attemptId: failure.attemptId,
-                    rootNodeId: failure.rootNodeId,
-                  });
-                }),
+      providerTurnStart
+        .start({
+          threadId: effect.threadId,
+          runId,
+          willRetry,
+          ownershipSequence: effect.ownershipSequence ?? 0,
+        })
+        .pipe(
+          Effect.catchCauseIf(
+            (cause) => !willRetry && !Cause.hasInterruptsOnly(cause),
+            (cause) =>
+              Effect.logWarning(
+                "Last run start attempt failed",
+                { effectId: effect.id, effectType: effect.request.type, runId },
+                cause,
+              ).pipe(
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
+                    // A failed read cannot identify the attempt. Keep retry ownership
+                    // rather than settling whichever attempt happens to be current.
+                    if (
+                      !ProviderTurnStartService.isProviderTurnStartError(failure) ||
+                      failure.attemptId === undefined ||
+                      failure.rootNodeId === undefined
+                    ) {
+                      return Effect.failCause(cause);
+                    }
+                    return providerTurnStart.failStartingRun({
+                      threadId: effect.threadId,
+                      runId,
+                      attemptId: failure.attemptId,
+                      rootNodeId: failure.rootNodeId,
+                    });
+                  }),
+                ),
               ),
-            ),
-        ),
-      );
+          ),
+        );
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -173,6 +181,7 @@ export const layerExecutor: Layer.Layer<
                 : { processLossCount: effect.request.processLossCount }),
               ...(effect.request.cause === undefined ? {} : { cause: effect.request.cause }),
             }).pipe(
+              Effect.provideService(QueuedOwnershipSequence, effect.ownershipSequence ?? 0),
               Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
               Effect.provideService(ServerSettings.ServerSettingsService, settings),
               Effect.tapError(() =>
@@ -592,6 +601,7 @@ export const layerExecutor: Layer.Layer<
                   : { restoreFiles: effect.request.restoreFiles }),
               })
               .pipe(
+                Effect.provideService(QueuedOwnershipSequence, effect.ownershipSequence ?? 0),
                 Effect.tapCause((cause) =>
                   willRetry || Cause.hasInterruptsOnly(cause)
                     ? Effect.void

@@ -1559,3 +1559,43 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(DesktopUpdates, make);
+
+const UNAVAILABLE_REASON =
+  "Weavra updates are unavailable because no independent release service is configured.";
+
+/** The application has no updater authority, even if its environment provides an upstream feed. */
+export const unavailableLayer = Layer.effect(
+  DesktopUpdates,
+  Effect.gen(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const window = yield* ElectronWindow.ElectronWindow;
+    const state: DesktopUpdateState = {
+      ...createInitialDesktopUpdateState(
+        environment.appVersion,
+        environment.runtimeInfo,
+        environment.defaultDesktopSettings.updateChannel,
+      ),
+      message: UNAVAILABLE_REASON,
+    };
+    const emitState = window.sendAll(IpcChannels.UPDATE_STATE_CHANNEL, state);
+    const refused = { accepted: false, completed: false, state };
+    return DesktopUpdates.of({
+      getState: Effect.succeed(state),
+      isActionActive: Effect.succeed(false),
+      isInstallActive: Effect.succeed(false),
+      subscribe: Effect.succeed({ latest: state, changes: Stream.empty }),
+      emitState,
+      disabledReason: Effect.succeedSome(UNAVAILABLE_REASON),
+      configure: emitState,
+      setChannel: Effect.fn("DesktopUpdates.unavailableSetChannel")(() => Effect.succeed(state)),
+      check: Effect.fn("DesktopUpdates.unavailableCheck")(() =>
+        Effect.succeed({ checked: false, state }),
+      ),
+      download: Effect.succeed(refused),
+      install: Effect.succeed(refused),
+      installPrepared: Effect.fn("DesktopUpdates.unavailableInstallPrepared")(() =>
+        Effect.succeed({ ...refused, failed: true }),
+      ),
+    });
+  }),
+);

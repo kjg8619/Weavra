@@ -18,6 +18,7 @@ import {
   AuthSessionId,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
+  CommandId,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   EnvironmentId,
@@ -34,6 +35,7 @@ import {
   ProviderThreadId,
   RunId,
   WS_METHODS,
+  WeavraTaskId,
   WsRpcGroup,
   WsServerRefreshProvidersRpc,
   WsSubscribeServerConfigRpc,
@@ -55,6 +57,7 @@ import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -65,6 +68,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as Ws from "./ws.ts";
+import * as WeavraControlRpc from "./weavra/ControlRpc.ts";
 import { RpcGroup, RpcMessage, RpcServer } from "effect/rpc";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -182,6 +186,7 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
+import * as WeavraObserver from "./weavra/RuntimeObserver.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
@@ -855,6 +860,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
   Layer.mock(ProjectService.ProjectService)({}),
   Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),
+  Layer.mock(WeavraObserver.RuntimeObserver)({}),
   Layer.mock(ProjectStore.ProjectStoreV2)({}),
   Layer.mock(ProviderAuthService.ProviderAuthService)({}),
   Layer.mock(ProviderInstallation.ProviderInstallation)({}),
@@ -2767,6 +2773,17 @@ const workflowTags = [
   WS_METHODS.workflowsAnswer,
   WS_METHODS.workflowsResume,
   WS_METHODS.workflowsCancel,
+  WS_METHODS.weavraProjectSetup,
+  WS_METHODS.weavraTaskCreate,
+  WS_METHODS.weavraTaskAbort,
+  WS_METHODS.weavraTaskAnalyze,
+  WS_METHODS.weavraTaskPrepare,
+  WS_METHODS.weavraTaskReconcile,
+  WS_METHODS.weavraTaskConfirm,
+  WS_METHODS.weavraTaskReprepare,
+  WS_METHODS.weavraTaskCommitDirtyBaseline,
+  WS_METHODS.weavraTaskObserve,
+  WS_METHODS.weavraObserve,
 ] as const;
 const workflowRpcs = WsRpcGroup.omit(
   ...[...WsRpcGroup.requests.keys()].filter(
@@ -2813,6 +2830,13 @@ const workflowStep: WorkflowStep = {
 const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   calls: Array<unknown>,
+  taskFixture?: {
+    environmentId: EnvironmentId;
+    project: OrchestrationProjectShell;
+    thread: OrchestrationV2ThreadShell;
+    changes: PubSub.PubSub<WeavraTaskId>;
+    observe?: WeavraObserver.RuntimeObserver["Service"]["observe"];
+  },
 ) {
   const services = Layer.mergeAll(
     layerUnusedConfigRpcServices,
@@ -2848,6 +2872,33 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
       cancel: (runId, reason) => Effect.sync(() => calls.push({ cancel: runId, reason })),
     }),
   );
+  const taskServices =
+    taskFixture === undefined
+      ? Layer.empty
+      : Layer.mergeAll(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(taskFixture.environmentId),
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) =>
+              Effect.succeed(id === taskFixture.thread.id ? taskFixture.thread : null),
+          }),
+          Layer.mock(ProjectStore.ProjectStoreV2)({
+            getShell: (id) =>
+              Effect.succeed(
+                id === taskFixture.project.id ? Option.some(taskFixture.project) : Option.none(),
+              ),
+          }),
+          Layer.succeed(WeavraControlRpc.ControlRpc, {
+            ...WeavraControlRpc.unavailable,
+            subscribeTaskChanges: PubSub.subscribe(taskFixture.changes).pipe(
+              Effect.map(Stream.fromSubscription),
+            ),
+          }),
+          taskFixture.observe === undefined
+            ? Layer.empty
+            : Layer.mock(WeavraObserver.RuntimeObserver)({ observe: taskFixture.observe }),
+        );
   return yield* RpcTest.makeClient(workflowRpcs).pipe(
     Effect.provide(
       layerWsRpc(
@@ -2861,7 +2912,10 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
         yield* ServerBrowser.ServerBrowser,
         () => Effect.void,
         { secretReferences: true },
-      ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+      ).pipe(
+        Layer.provide(Layer.merge(services, taskServices)),
+        Layer.merge(RpcAuthorization.layer(scopes)),
+      ),
     ),
   );
 });
@@ -2990,4 +3044,221 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
     );
     assert.deepEqual(calls, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect("project setup requires operate scope and reports when control is unavailable", () =>
+  Effect.gen(function* () {
+    const scope = {
+      environmentId: EnvironmentId.make("setup-environment"),
+      projectId: ProjectId.make("setup-project"),
+      threadId: ThreadId.make("setup-thread"),
+    };
+    const reader = yield* makeWorkflowClient([AuthOrchestrationReadScope], []);
+    const operator = yield* makeWorkflowClient([AuthOrchestrationOperateScope], []);
+    const denied = yield* reader[WS_METHODS.weavraProjectSetup]({ action: "read", scope }).pipe(
+      Effect.flip,
+    );
+    assert.strictEqual(denied._tag, "EnvironmentAuthorizationError");
+    const unavailable = yield* operator[WS_METHODS.weavraProjectSetup]({
+      action: "read",
+      scope,
+    }).pipe(Effect.flip);
+    assert.strictEqual(unavailable._tag, "WeavraProjectSetupError");
+    if (unavailable._tag === "WeavraProjectSetupError") {
+      assert.strictEqual(unavailable.code, "UNAVAILABLE");
+    }
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect("task mutations fail closed when control is unavailable", () =>
+  Effect.gen(function* () {
+    const operator = yield* makeWorkflowClient([AuthOrchestrationOperateScope], []);
+    const reader = yield* makeWorkflowClient([AuthOrchestrationReadScope], []);
+    const scope = {
+      environmentId: EnvironmentId.make("task-environment"),
+      projectId: ProjectId.make("task-project"),
+      threadId: ThreadId.make("task-thread"),
+    };
+    const create = { ...scope, commandId: CommandId.make("create-task") };
+    const abort = {
+      task: { ...scope, taskId: WeavraTaskId.make("11111111-1111-4111-8111-111111111111") },
+      expectedRevision: 1,
+    };
+    const analysis = {
+      ...abort,
+      commandId: CommandId.make("analyze-task"),
+      messageId: MessageId.make("analysis-message"),
+      text: "Review the checkout without editing.",
+    };
+    const preparation = {
+      ...abort,
+      draft: {
+        context: {
+          version: 1,
+          packetVersion: 1,
+          authority: "ADVISORY_ONLY",
+          reviewedAt: 1,
+          symptom: "Unexpected behavior",
+          observations: [],
+          candidateCause: null,
+          uncertainties: [],
+          sourceReferences: [],
+          constraints: [],
+        },
+        goal: "Correct the behavior",
+        acceptanceStatements: ["The expected behavior is restored"],
+      },
+    } as const;
+    const reprepare = { ...preparation, commandId: create.commandId };
+    const baseline = { ...abort, files: ["src/parser.ts"], consent: true } as const;
+    const denied = yield* Effect.all([
+      reader[WS_METHODS.weavraTaskCreate](create).pipe(Effect.flip),
+      reader[WS_METHODS.weavraTaskAbort](abort).pipe(Effect.flip),
+      reader[WS_METHODS.weavraTaskAnalyze](analysis).pipe(Effect.flip),
+      reader[WS_METHODS.weavraTaskPrepare](preparation).pipe(Effect.flip),
+      reader[WS_METHODS.weavraTaskReconcile](abort.task).pipe(Effect.flip),
+      reader[WS_METHODS.weavraTaskConfirm]({ ...abort, commandId: create.commandId }).pipe(
+        Effect.flip,
+      ),
+      reader[WS_METHODS.weavraTaskReprepare](reprepare).pipe(Effect.flip),
+      reader[WS_METHODS.weavraTaskCommitDirtyBaseline](baseline).pipe(Effect.flip),
+    ]);
+    assert.deepEqual(
+      denied.map((error) => error._tag),
+      Array.from({ length: 8 }, () => "EnvironmentAuthorizationError"),
+    );
+    const unavailable = yield* Effect.all([
+      operator[WS_METHODS.weavraTaskCreate](create).pipe(Effect.flip),
+      operator[WS_METHODS.weavraTaskAbort](abort).pipe(Effect.flip),
+      operator[WS_METHODS.weavraTaskAnalyze](analysis).pipe(Effect.flip),
+      operator[WS_METHODS.weavraTaskPrepare](preparation).pipe(Effect.flip),
+      operator[WS_METHODS.weavraTaskReconcile](abort.task).pipe(Effect.flip),
+      operator[WS_METHODS.weavraTaskConfirm]({ ...abort, commandId: create.commandId }).pipe(
+        Effect.flip,
+      ),
+      operator[WS_METHODS.weavraTaskReprepare](reprepare).pipe(Effect.flip),
+      operator[WS_METHODS.weavraTaskCommitDirtyBaseline](baseline).pipe(Effect.flip),
+    ]);
+    for (const error of unavailable) {
+      assert.strictEqual(error._tag, "WeavraTaskRpcError");
+      if (error._tag === "WeavraTaskRpcError") {
+        assert.strictEqual(error.code, "RUNTIME_UNAVAILABLE");
+      }
+    }
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect("does not let operate scope substitute for read scope on task observation", () =>
+  Effect.gen(function* () {
+    const operator = yield* makeWorkflowClient([AuthOrchestrationOperateScope], []);
+    const error = yield* operator[WS_METHODS.weavraTaskObserve]({
+      environmentId: EnvironmentId.make("task-environment"),
+      projectId: ProjectId.make("task-project"),
+      threadId: ThreadId.make("task-thread"),
+      taskId: WeavraTaskId.make("11111111-1111-4111-8111-111111111111"),
+    }).pipe(Stream.runCollect, Effect.flip);
+    assert.equal(error._tag, "EnvironmentAuthorizationError");
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect(
+  "streams scoped task snapshots and newer persisted revisions without Runtime control",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const changes = yield* PubSub.unbounded<WeavraTaskId>();
+      const environmentId = EnvironmentId.make("observation-environment");
+      const projectId = ProjectId.make("observation-project");
+      const threadId = ThreadId.make("observation-thread");
+      const taskId = WeavraTaskId.make("11111111-1111-4111-8111-111111111111");
+      const scope = { environmentId, projectId, threadId, taskId };
+      const workspaceRoot = process.cwd();
+      const worktreePath = `${workspaceRoot}/src`;
+      const observedRoots: string[] = [];
+      const task = {
+        id: taskId,
+        environmentId,
+        projectId,
+        threadId,
+        target: { workspaceRoot, worktreePath },
+        checkout: {
+          canonicalCwd: worktreePath,
+          repositoryRoot: workspaceRoot,
+          headCommit: "a".repeat(40),
+          workspaceDigest: `sha256:${"b".repeat(64)}`,
+        },
+        phase: "analysis",
+        revision: 1,
+        context: null,
+        execution: null,
+        ownership: { state: "analysis", generation: 1 },
+        createdAt: "2026-12-08T00:00:00.000Z",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      };
+      yield* sql`
+      INSERT INTO projection_weavra_tasks
+        (task_id, environment_id, project_id, thread_id, canonical_cwd, phase, ownership_state, revision, generation, task_json)
+      VALUES (${taskId}, ${environmentId}, ${projectId}, ${threadId}, ${worktreePath}, 'analysis', 'analysis', 1, 1, ${JSON.stringify(task)})
+    `;
+      const reader = yield* makeWorkflowClient([AuthOrchestrationReadScope], [], {
+        environmentId,
+        changes,
+        project: { id: projectId, workspaceRoot } as OrchestrationProjectShell,
+        thread: { id: threadId, projectId, worktreePath } as OrchestrationV2ThreadShell,
+        observe: (_projectId, checkout) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const root = yield* (checkout?.resolve ?? Effect.die("Missing task scope")).pipe(
+                Effect.option,
+              );
+              if (Option.isSome(root)) observedRoots.push(root.value);
+              return Stream.make({
+                status: "ERROR" as const,
+                snapshot: null,
+                stale: true,
+                runtimeVersion: null,
+                observedAt: null,
+                errorCode: "PROJECT_UNAVAILABLE" as const,
+              });
+            }),
+          ),
+      });
+      yield* reader[WS_METHODS.weavraObserve]({ projectId, task: scope }).pipe(Stream.runDrain);
+      yield* reader[WS_METHODS.weavraObserve]({
+        projectId,
+        task: { ...scope, threadId: ThreadId.make("other-thread") },
+      }).pipe(Stream.runDrain);
+      assert.deepEqual(observedRoots, [worktreePath]);
+      const updated = { ...task, revision: 2 };
+      const frames = yield* reader[WS_METHODS.weavraTaskObserve](scope).pipe(
+        Stream.tap((frame) =>
+          frame.kind !== "synchronized"
+            ? Effect.void
+            : Effect.gen(function* () {
+                yield* PubSub.publish(changes, taskId);
+                yield* sql`UPDATE projection_weavra_tasks SET revision = 2, task_json = ${JSON.stringify(updated)} WHERE task_id = ${taskId}`;
+                yield* PubSub.publish(
+                  changes,
+                  WeavraTaskId.make("22222222-2222-4222-8222-222222222222"),
+                );
+                yield* PubSub.publish(changes, taskId);
+              }),
+        ),
+        Stream.take(3),
+        Stream.runCollect,
+      );
+      assert.deepEqual(
+        frames.map(({ kind, task }) => [kind, task.revision]),
+        [
+          ["snapshot", 1],
+          ["synchronized", 1],
+          ["update", 2],
+        ],
+      );
+      const error = yield* reader[WS_METHODS.weavraTaskObserve]({
+        ...scope,
+        projectId: ProjectId.make("other"),
+      }).pipe(Stream.runCollect, Effect.flip);
+      assert.equal(error._tag, "WeavraTaskRpcError");
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

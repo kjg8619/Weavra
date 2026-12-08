@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./state/weavra": "./src/state/weavra.ts",
+    "./state/weavraTask": "./src/state/weavraTask.ts",
+    "./state/weavraControl": "./src/state/weavraControl.ts",
+    "./state/weavraFitness": "./src/state/weavraFitness.ts",
     "./navigation-entries": {
       "types": "./src/navigationEntries.ts",
       "default": "./src/navigationEntries.ts"

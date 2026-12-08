@@ -1,7 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
 import { detectPlatform, getMobileStoreUrl } from "./platform";
-import { ANDROID_PLAY_STORE_URL, IOS_APP_STORE_URL } from "./site";
 
 it.each([
   {
@@ -11,7 +10,7 @@ it.each([
       "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36",
     maxTouchPoints: 5,
     os: "android",
-    storeUrl: ANDROID_PLAY_STORE_URL,
+    storeUrl: null,
   },
   {
     // iPad Safari sends a desktop Mac user agent by default.
@@ -20,7 +19,7 @@ it.each([
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.6 Safari/605.1.15",
     maxTouchPoints: 5,
     os: "ios",
-    storeUrl: IOS_APP_STORE_URL,
+    storeUrl: null,
   },
   {
     name: "macOS",
@@ -30,11 +29,14 @@ it.each([
     os: "mac",
     storeUrl: null,
   },
-])("$name visitors get the $os download", ({ userAgent, maxTouchPoints, os, storeUrl }) => {
-  const platform = detectPlatform(userAgent, maxTouchPoints);
-  expect(platform?.os).toBe(os);
-  expect(platform && getMobileStoreUrl(platform)).toBe(storeUrl);
-});
+])(
+  "$name is detected without an inherited store link",
+  ({ userAgent, maxTouchPoints, os, storeUrl }) => {
+    const platform = detectPlatform(userAgent, maxTouchPoints);
+    expect(platform?.os).toBe(os);
+    expect(platform && getMobileStoreUrl(platform)).toBe(storeUrl);
+  },
+);
 
 it.each([
   {

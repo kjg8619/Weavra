@@ -80,6 +80,9 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeHtmlPreviewTheme
   | typeof WS_METHODS.subscribeDiscoveredLocalServers
   | typeof WS_METHODS.subscribeDeviceState
+  | typeof WS_METHODS.weavraObserve
+  | typeof WS_METHODS.weavraControlObserve
+  | typeof WS_METHODS.weavraTaskObserve
   | typeof WS_METHODS.subscribeResourceTelemetry
   | typeof WS_METHODS.pullRequestsSubscribeRefreshes
   | typeof WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes

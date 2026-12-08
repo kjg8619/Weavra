@@ -4,6 +4,7 @@ import {
   CheckpointId,
   CheckpointRef,
   EventId,
+  EnvironmentId,
   MessageId,
   NodeId,
   type OrchestrationV2DomainEvent,
@@ -34,6 +35,11 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import {
+  QueuedOwnershipSequence,
+  WorkspaceExecutionOwnership,
+  WorkspaceOwnershipError,
+} from "../workspace/WorkspaceExecutionOwnership.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import { resolveCodexRollbackTurnCount } from "./Adapters/CodexAdapterV2.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -64,8 +70,8 @@ const layerCheckpointRollbackService = CheckpointRollbackService.layer.pipe(
   ),
 );
 
-it.effect.each(["waiting"])(
-  "rejects a non-ready checkpoint from %s before opening a session or restoring files",
+it.effect.each(["waiting", "owned"])(
+  "rejects rollback when %s before opening a session or restoring files",
   (state) => {
     const threadId = ThreadId.make("thread:rollback-non-ready");
     const providerThreadId = ProviderThreadId.make("provider-thread:rollback-non-ready");
@@ -89,7 +95,7 @@ it.effect.each(["waiting"])(
       checkpoint: {
         id: checkpointId,
         scopeId,
-        status: state === "waiting" ? "ready" : "stale",
+        status: "ready",
         appRunOrdinal: 0,
       },
       scope: { id: scopeId, cwd: process.cwd() },
@@ -140,7 +146,11 @@ it.effect.each(["waiting"])(
           checkpointId,
           scopeId,
         })
-        .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+        .pipe(
+          Effect.provideService(QueuedOwnershipSequence, 7),
+          Effect.flip,
+          Effect.forkChild({ startImmediately: true }),
+        );
       if (state === "waiting") {
         yield* Deferred.await(readEntered);
         projection = {
@@ -153,6 +163,14 @@ it.effect.each(["waiting"])(
       const error = yield* Fiber.join(rollback);
 
       assert.deepEqual(getThread.mock.calls, [[threadId]]);
+      if (state === "owned") {
+        assert.equal(error.reason, "unexpected-failure");
+        assert.instanceOf(error.cause, WorkspaceOwnershipError);
+        assert.equal(open.mock.calls.length, 0);
+        assert.equal(restore.mock.calls.length, 0);
+        assert.equal(getCheckpointRollbackContext.mock.calls.length, 0);
+        return;
+      }
       assert.deepEqual(getCheckpointRollbackContext.mock.calls, [
         [
           threadId,
@@ -173,7 +191,28 @@ it.effect.each(["waiting"])(
       assert.equal(resolveRuntimePolicy.mock.calls.length, 0);
       assert.equal(open.mock.calls.length, 0);
       assert.equal(restore.mock.calls.length, 0);
-    }).pipe(Effect.provide(testLayer));
+    }).pipe(
+      Effect.provide(
+        state === "owned"
+          ? testLayer.pipe(
+              Layer.provide(
+                Layer.mock(WorkspaceExecutionOwnership)({
+                  environmentId: EnvironmentId.make("rollback-test"),
+                  withFreshOperation: (input) =>
+                    Effect.sync(() => {
+                      assert.equal(input.ownershipSequence, 7);
+                      return new WorkspaceOwnershipError({
+                        cwd: input.cwd,
+                        reason: "stale",
+                        detail: "The checkout generation changed while rollback was queued.",
+                      });
+                    }).pipe(Effect.flatMap(Effect.fail)),
+                }),
+              ),
+            )
+          : testLayer,
+      ),
+    );
   },
 );
 

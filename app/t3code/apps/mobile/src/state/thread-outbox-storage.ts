@@ -56,6 +56,25 @@ function messageFileName(messageId: MessageId): string {
   return `${encodeURIComponent(messageId)}.json`;
 }
 
+function hasLegacyDeliveryAuthority(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    ("schemaVersion" in value && (value.schemaVersion === 5 || value.schemaVersion === 6)) ||
+    "storageIdentity" in value ||
+    "delivery" in value
+  );
+}
+
+const isLegacyScopedFile = (name: string): boolean => /^scoped-[a-f0-9]{64}\.json$/.test(name);
+
+async function legacyScopedFileName(
+  message: Pick<QueuedThreadMessage, "environmentId" | "threadId" | "messageId">,
+): Promise<string> {
+  const { CryptoDigestAlgorithm, digestStringAsync } = await import("expo-crypto");
+  const identity = JSON.stringify([message.environmentId, message.threadId, message.messageId]);
+  return `scoped-${await digestStringAsync(CryptoDigestAlgorithm.SHA256, identity)}.json`;
+}
+
 async function getOutboxDirectory() {
   const { Directory, Paths } = await import("expo-file-system");
   const directory = new Directory(Paths.document, THREAD_OUTBOX_DIRECTORY);
@@ -75,13 +94,35 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
     try {
       const { File } = await import("expo-file-system");
       const directory = await getOutboxDirectory();
+      const entries = directory.list();
+      const scopedNames = new Set(
+        entries
+          .filter((entry) => entry instanceof File && isLegacyScopedFile(entry.name))
+          .map((entry) => entry.name),
+      );
 
-      for (const entry of directory.list()) {
+      for (const entry of entries) {
         if (!(entry instanceof File) || !entry.name.endsWith(".json")) {
           continue;
         }
         try {
-          messages.push(decodeQueuedThreadMessage(JSON.parse(await entry.text()) as unknown));
+          const value: unknown = JSON.parse(await entry.text());
+          if (hasLegacyDeliveryAuthority(value) || isLegacyScopedFile(entry.name)) {
+            // Report an incomplete inventory so attachment cleanup does not run. The legacy
+            // record must stay intact: decoding it as a draft could replay an uncertain send.
+            throw new Error(
+              "Legacy Weavra send retained for review; automatic replay is disabled.",
+            );
+          }
+          const message = decodeQueuedThreadMessage(value);
+          if (entry.name !== messageFileName(message.messageId)) {
+            throw new Error("Outbox filename does not match its stored message ID.");
+          }
+          // A retained scoped record supersedes a stale unscoped copy even if the newer file
+          // could not be decoded.
+          if (scopedNames.size > 0 && scopedNames.has(await legacyScopedFileName(message)))
+            continue;
+          messages.push(message);
         } catch (cause) {
           errors.push(
             new ThreadOutboxStorageError({
@@ -113,6 +154,9 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
       await trackInFlightWrite(
         (async () => {
           const file = await getMessageFile(message.messageId);
+          if (file.exists && hasLegacyDeliveryAuthority(JSON.parse(await file.text()))) {
+            throw new Error("Cannot overwrite a retained legacy Weavra send.");
+          }
           await writeFileAtomically(file, JSON.stringify(encodeQueuedThreadMessage(message)));
         })(),
       );
@@ -131,7 +175,7 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
     const fileName = messageFileName(message.messageId);
     try {
       const file = await getMessageFile(message.messageId);
-      if (file.exists) {
+      if (file.exists && !hasLegacyDeliveryAuthority(JSON.parse(await file.text()))) {
         file.delete();
       }
     } catch (cause) {

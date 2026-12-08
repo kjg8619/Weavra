@@ -22,6 +22,7 @@ import {
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
 import type { useMissingWorkspace } from "./useThreadWorkspace";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
+import { WeavraTaskStatus } from "./WeavraTaskStatus";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
@@ -1808,6 +1809,16 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
                     />
+                    {props.draftMode || props.selectedThreadDetailRef === null ? null : (
+                      <WeavraTaskStatus
+                        scope={{
+                          environmentId: props.environmentId,
+                          projectId: props.selectedThread.projectId,
+                          threadId: props.selectedThread.id,
+                        }}
+                        phase={props.connectionStateLabel}
+                      />
+                    )}
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}
                       canOperateThread={props.canOperateThread}

@@ -31,7 +31,7 @@ import {
   readPublishedThemes,
   readThemeFileGuarded,
 } from "../environmentTheme.ts";
-import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
+import { appHomeConfig, expandHomePath, resolveBaseDir } from "../os-jank.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { baseDirFlag } from "./config.ts";
 
@@ -184,7 +184,7 @@ export class ThemeTargetMissingError extends Schema.TaggedError<ThemeTargetMissi
   }
 }
 
-const envT3Home = Config.String("T3CODE_HOME").pipe(Config.option);
+const envT3Home = appHomeConfig.pipe(Config.map(Option.fromUndefinedOr));
 const DEV_STATE_PLACEHOLDER_URL = new URL("http://localhost");
 
 const hasLiveServer = (statePath: string) =>

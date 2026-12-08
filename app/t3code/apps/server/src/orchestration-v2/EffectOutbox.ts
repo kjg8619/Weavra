@@ -26,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import { QueuedOwnershipSequence } from "../workspace/WorkspaceExecutionOwnership.ts";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -197,6 +198,7 @@ export interface OrchestrationEffectV2 {
   readonly updatedAt: string;
   readonly completedAt: string | null;
   readonly lastError: string | null;
+  readonly ownershipSequence?: number;
 }
 
 export interface PendingOrchestrationEffectV2 {
@@ -301,6 +303,7 @@ type EffectRow = {
   readonly updated_at: string;
   readonly completed_at: string | null;
   readonly last_error: string | null;
+  readonly weavra_ownership_sequence: number;
 };
 
 const encodeRequest = Schema.encodeSync(Schema.fromJsonString(OrchestrationEffectRequestV2));
@@ -323,6 +326,7 @@ const rowToEffect = (row: EffectRow) =>
       updatedAt: row.updated_at,
       completedAt: row.completed_at,
       lastError: row.last_error,
+      ownershipSequence: row.weavra_ownership_sequence,
     })),
   );
 
@@ -435,10 +439,19 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       enqueue: Effect.fn("EffectOutbox.enqueue")(
         function* (effects) {
           const now = yield* DateTime.now;
+          const ownershipSequence = yield* QueuedOwnershipSequence;
           const nowIso = DateTime.formatIso(now);
           yield* Effect.forEach(
             effects,
-            (effect) => sql`
+            (effect) => {
+              const runId =
+                effect.request.type === "provider-runtime.continue"
+                  ? effect.request.sourceRunId
+                  : effect.request.type === "provider-turn.start" ||
+                      effect.request.type === "provider-turn.restart"
+                    ? effect.request.runId
+                    : null;
+              return sql`
               INSERT INTO orchestration_v2_effect_outbox (
                 effect_id,
                 command_id,
@@ -449,7 +462,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 attempt_count,
                 available_at,
                 created_at,
-                updated_at
+                updated_at,
+                weavra_ownership_sequence
               )
               VALUES (
                 ${effect.id},
@@ -461,10 +475,19 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 0,
                 ${DateTime.formatIso(effect.availableAt ?? now)},
                 ${nowIso},
-                ${nowIso}
+                ${nowIso},
+                COALESCE(
+                  (SELECT ownership_sequence FROM weavra_run_admission WHERE run_id = ${runId}),
+                  CASE WHEN ${runId} IS NULL
+                    THEN COALESCE(${ownershipSequence ?? null},
+                      (SELECT COALESCE(MAX(sequence), 0) FROM weavra_ownership_changes))
+                    ELSE 0
+                  END
+                )
               )
               ON CONFLICT(effect_id) DO NOTHING
-            `,
+              `;
+            },
             { concurrency: 1, discard: true },
           );
           // EventSink owns the corresponding post-commit notification.

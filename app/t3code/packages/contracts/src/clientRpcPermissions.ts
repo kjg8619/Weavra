@@ -19,6 +19,20 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.weavraControl]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraProjectSetup]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskFollowup]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskAbort]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskAnalyze]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskPrepare]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskReconcile]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskConfirm]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskRecover]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskReprepare]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskCommitDirtyBaseline]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskCancel]: AuthOrchestrationOperateScope,
+  [WS_METHODS.weavraTaskResolveApproval]: AuthOrchestrationOperateScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,

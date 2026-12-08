@@ -1027,7 +1027,7 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "app-version",
     title: msg("Version"),
     to: "/settings/about",
-    searchTerms: [msg("about check for updates download install upgrade release")],
+    searchTerms: [msg("about version")],
   },
   {
     id: "update-track",
@@ -1792,6 +1792,10 @@ export function settingsForThisPlatform(
   const platform = typeof navigator === "undefined" ? "" : navigator.platform;
   return items.filter(
     (item) =>
+      item.id !== "update-track" &&
+      item.id !== "cli-command" &&
+      item.id !== "mobile-app" &&
+      item.id !== "privacy-policy" &&
       (isElectron || item.desktopOnly !== true) &&
       (!item.releaseChannelOnly || isElectron || HOSTED_APP_CHANNEL !== null) &&
       (!item.macOnly || isMacPlatform(platform)) &&

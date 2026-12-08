@@ -43,6 +43,7 @@ export type CommandReceiptV2Status = typeof CommandReceiptV2Status.Type;
 export const CommandReceiptV2 = Schema.Struct({
   commandId: CommandId,
   threadId: ThreadId,
+  taskFingerprint: Schema.optionalKey(Schema.String),
   commandType: Schema.String,
   acceptedAt: Schema.DateTimeUtc,
   resultSequence: NonNegativeInt,
@@ -103,6 +104,7 @@ function fromApplicationReceipt(receipt: OrchestrationCommandReceipts.Orchestrat
   return decodeReceipt({
     commandId: receipt.commandId,
     threadId: receipt.aggregateId,
+    ...(receipt.taskFingerprint === undefined ? {} : { taskFingerprint: receipt.taskFingerprint }),
     commandType: receipt.commandType,
     acceptedAt: receipt.acceptedAt,
     resultSequence: receipt.resultSequence,
@@ -119,6 +121,7 @@ function toApplicationReceipt(
     ...("projectId" in receipt
       ? { aggregateKind: "project" as const, aggregateId: receipt.projectId }
       : { aggregateKind: "thread" as const, aggregateId: receipt.threadId }),
+    ...("taskFingerprint" in receipt ? { taskFingerprint: receipt.taskFingerprint } : {}),
     commandType: receipt.commandType,
     acceptedAt: DateTime.formatIso(receipt.acceptedAt),
     resultSequence: receipt.resultSequence,

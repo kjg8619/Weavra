@@ -20,16 +20,13 @@ import * as MobileStorage from "../../persistence/mobile-storage";
 
 import { linkEnvironmentToCloudWithPreference } from "./linkEnvironment";
 
-vi.mock("expo-constants", () => ({
-  default: {
-    expoConfig: {
-      extra: {
-        relay: {
-          url: "https://relay.example.test",
-        },
-      },
-    },
-  },
+vi.mock("./publicConfig", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./publicConfig")>()),
+  resolveCloudPublicConfig: () => ({
+    clerk: { publishableKey: null, jwtTemplate: null },
+    relay: { url: "https://relay.example.test" },
+    observability: { tracesUrl: null, tracesDataset: null, tracesToken: null },
+  }),
 }));
 
 vi.mock("expo-device", () => ({

@@ -53,6 +53,19 @@ export const reconcileV2PreviewMigration = Effect.fn("reconcileV2PreviewMigratio
       const history = yield* sql<{ readonly migration_id: number; readonly name: string }>`
         SELECT migration_id, name FROM effect_sql_migrations WHERE migration_id >= 53
       `;
+      // An imported Weavra V1 database used 54 for task storage. Run upstream 54
+      // on the copy before V2 starts; 131 adopts the existing tasks and ownership generations.
+      if (history.some((row) => row.migration_id === 54 && row.name === "WeavraTasks")) {
+        if (history.some((row) => row.migration_id > 54)) {
+          return yield* new Migrator.MigrationError({
+            kind: "BadState",
+            message: "Cannot upgrade a legacy Weavra database with unexpected later migrations.",
+          });
+        }
+        yield* AutoSettleDisabledAt;
+        yield* sql`UPDATE effect_sql_migrations SET name = 'ProjectionThreadsAutoSettleDisabledAt' WHERE migration_id = 54`;
+        return [[54, "ProjectionThreadsAutoSettleDisabledAt"]] as const;
+      }
       const previewId = v2PreviewId(
         history.map((row) => ({ id: row.migration_id, name: row.name })),
       );

@@ -87,6 +87,15 @@ export const ServerSelfUpdateCapability = Schema.Literals([
 export type ServerSelfUpdateCapability = typeof ServerSelfUpdateCapability.Type;
 
 export const ExecutionEnvironmentCapabilities = Schema.Struct({
+  weavraReadOnly: Schema.optionalKey(Schema.Boolean),
+  weavraFitness: Schema.optionalKey(Schema.Boolean),
+  weavraTaskDiscovery: Schema.optionalKey(Schema.Boolean),
+  weavraTaskObservation: Schema.optionalKey(Schema.Boolean),
+  weavraProjectSetup: Schema.optionalKey(Schema.Boolean),
+  weavraTaskLifecycle: Schema.optionalKey(Schema.Boolean),
+  weavraTaskAnalysis: Schema.optionalKey(Schema.Boolean),
+  weavraTaskPreparation: Schema.optionalKey(Schema.Boolean),
+  weavraTaskConfirmation: Schema.optionalKey(Schema.Boolean),
   repositoryIdentity: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   connectionProbe: Schema.optionalKey(Schema.Boolean),
   /** A DPoP session from a pairing link renews at /oauth/token; pair with a bearer where absent. */

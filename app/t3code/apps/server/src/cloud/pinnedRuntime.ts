@@ -504,7 +504,7 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
 const isPinnedRuntimeInstallError = Schema.is(PinnedRuntimeInstallError);
 
 /** Whether an install failed because the release source does not publish the version for this machine. */
-export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInstallError =>
+const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInstallError =>
   isPinnedRuntimeInstallError(error) &&
   (error.step.startsWith("finding ") ||
     (error.step.startsWith("downloading the t3 release") &&
@@ -698,27 +698,6 @@ export const resolveLauncherPath = Effect.gen(function* () {
   }
   return undefined;
 });
-
-/**
- * `t3 update` repoints the launcher it was started through, which may be on neither PATH nor the
- * default bin dir. Unrecorded, the next prune would remove the runtime it now points at.
- */
-export const recordPinnedRuntimeLauncher = Effect.fn("cloud.pinned_runtime.record_launcher")(
-  function* (input: { readonly baseDir: string; readonly launcher: string }) {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const launchersFile = path.join(
-      input.baseDir,
-      PINNED_RUNTIME_DIR,
-      PINNED_RUNTIME_LAUNCHERS_FILE,
-    );
-    // Prune may run in another process, such as the service, whose working directory differs.
-    const launcher = path.resolve(input.launcher);
-    const recorded = yield* fs.readFileString(launchersFile).pipe(Effect.orElseSucceed(() => ""));
-    if (recorded.split(/\r?\n/).includes(launcher)) return;
-    yield* fs.writeFileString(launchersFile, launcherRecords([launcher]), { flag: "a" });
-  },
-);
 
 /** Whether `candidate` is a version's own executable, `<versionsDir>/<version>/t3[.exe]`. */
 export function isVersionExecutable(

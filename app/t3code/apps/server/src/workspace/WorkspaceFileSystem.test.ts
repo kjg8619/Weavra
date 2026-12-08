@@ -5,6 +5,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
+import { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -14,6 +15,10 @@ import * as ServerConfig from "../config.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
+import {
+  WorkspaceExecutionOwnership,
+  WorkspaceOwnershipError,
+} from "./WorkspaceExecutionOwnership.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./WorkspaceFileSystem.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
@@ -410,6 +415,45 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
   });
 
   describe("writeFile", () => {
+    it.effect("leaves editor contents unchanged when checkout ownership refuses the save", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        const relativePath = "notes.txt";
+        const target = path.join(cwd, relativePath);
+        yield* fs.writeFileString(target, "before");
+        const guarded = Layer.fresh(WorkspaceFileSystem.layer).pipe(
+          Layer.provide(layerKnownWorkspacesTest),
+          Layer.provide(WorkspacePaths.layer),
+          Layer.provide(WorkspaceEntries.layer.pipe(Layer.provide(WorkspacePaths.layer))),
+          Layer.provide(
+            Layer.mock(WorkspaceExecutionOwnership)({
+              environmentId: EnvironmentId.make("workspace-file-test"),
+              withOperation: (input) =>
+                Effect.fail(
+                  new WorkspaceOwnershipError({
+                    cwd: input.cwd,
+                    reason: "owned",
+                    detail: "Checkout has a controlled task.",
+                  }),
+                ),
+            }),
+          ),
+        );
+        const error = yield* Effect.gen(function* () {
+          const workspace = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          return yield* Effect.flip(workspace.writeFile({ cwd, relativePath, contents: "after" }));
+        }).pipe(Effect.provide(guarded));
+        expect(error).toMatchObject({
+          _tag: "WorkspaceFileSystemOperationError",
+          operation: "write-file",
+          cause: { _tag: "WorkspaceOwnershipError", reason: "owned" },
+        });
+        expect(yield* fs.readFileString(target)).toBe("before");
+      }),
+    );
+
     it.effect("rejects writes outside a known workspace", () =>
       Effect.gen(function* () {
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;

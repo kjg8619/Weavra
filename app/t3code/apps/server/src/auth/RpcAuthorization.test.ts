@@ -44,6 +44,26 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("requires orchestration read access to discover or read a Weavra task", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.weavraTaskList)).toBe(AuthOrchestrationReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.weavraTaskRead)).toBe(AuthOrchestrationReadScope);
+  });
+
+  it("requires operate access for control observation and project setup", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.weavraControlObserve)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.weavraProjectSetup)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
+  it("requires operate access to append a Weavra task follow-up", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.weavraTaskFollowup)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,

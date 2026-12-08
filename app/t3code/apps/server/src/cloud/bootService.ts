@@ -606,24 +606,6 @@ const readSystemdUnitDirectory = Effect.fn("cloud.boot_service.read_systemd_unit
   Effect.orElseSucceed(() => undefined),
 );
 
-/** Where this platform's service manager keeps the unit, whether or not one is installed. */
-export const bootServiceUnitPath = Effect.fn("cloud.boot_service.unit_path")(function* () {
-  const path = yield* Path.Path;
-  const platform = yield* HostProcess.Platform;
-  const homeDir = yield* HostProcess.HomeDirectory;
-  if (homeDir === "") return undefined;
-  if (platform === "darwin") return launchdPlistPath(path, homeDir);
-  if (platform === "win32") {
-    const localAppData = (yield* HostProcess.Environment).LOCALAPPDATA ?? "";
-    return localAppData === "" ? undefined : scheduledTaskPath(path, localAppData);
-  }
-  if (platform !== "linux") return undefined;
-  const unitDir =
-    (yield* readSystemdUnitDirectory(yield* ProcessRunner.ProcessRunner)) ??
-    defaultSystemdUnitDir(path, homeDir, (yield* HostProcess.Environment).XDG_CONFIG_HOME ?? "");
-  return path.join(unitDir, BOOT_SERVICE_UNIT_FILE);
-});
-
 export class BootServiceUnsupportedError extends Schema.TaggedError<BootServiceUnsupportedError>()(
   "BootServiceUnsupportedError",
   { platform: Schema.String },
@@ -660,6 +642,7 @@ export class BootServiceInstallError extends Schema.TaggedError<BootServiceInsta
 }
 
 const BootServiceProblem = Schema.Literals([
+  "source-checkout-required",
   "user-manager-unavailable",
   "linger-unavailable",
   "linger-disabled",
@@ -677,6 +660,8 @@ export function formatBootServiceProblem(
   },
 ): string {
   switch (problem) {
+    case "source-checkout-required":
+      return "Automatic background service installation is unavailable. Build Weavra from source and run the built server with `serve`.";
     case "user-manager-unavailable":
       return "Cannot reach the systemd user manager. Run `systemctl --user status` in a login session for the service user. Install your distribution's systemd user-session support if it is missing; do not run T3 with sudo.";
     case "linger-unavailable":
@@ -816,6 +801,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   readonly baseDir: string;
   readonly logsDir: string;
   readonly cliVersion: string;
+  readonly sourceOnly?: boolean;
   readonly host?: BootServiceHost;
 }) {
   const hostExecPath = yield* HostProcess.ExecutablePath;
@@ -1308,6 +1294,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     readonly allowDowngrade?: boolean;
     readonly start?: boolean;
   }) {
+    if (input.sourceOnly === true) {
+      return yield* new BootServicePrerequisiteError({ problem: "source-checkout-required" });
+    }
     let manager = yield* requireManager;
     if (manager.kind === "systemd" && systemdUnsafeValue(plan)) {
       return yield* new BootServiceBaseDirUnsupportedError({ baseDir: input.baseDir });
@@ -1703,5 +1692,6 @@ export const layer = (input: {
   readonly baseDir: string;
   readonly logsDir: string;
   readonly cliVersion: string;
+  readonly sourceOnly?: boolean;
   readonly host?: BootServiceHost;
 }) => Layer.effect(BootService, make(input));

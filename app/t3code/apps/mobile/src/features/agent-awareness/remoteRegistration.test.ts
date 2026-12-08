@@ -47,6 +47,15 @@ import {
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
+vi.mock("../cloud/publicConfig", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cloud/publicConfig")>()),
+  resolveCloudPublicConfig: () => ({
+    clerk: { publishableKey: null, jwtTemplate: null },
+    relay: { url: Constants.expoConfig?.extra?.relay?.url ?? null },
+    observability: { tracesUrl: null, tracesDataset: null, tracesToken: null },
+  }),
+}));
+
 vi.mock("./androidNotifications", () => ({
   supportsAndroidAgentNotifications: vi.fn(() => true),
   configureAndroidAgentNotifications: vi.fn(),

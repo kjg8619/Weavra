@@ -513,7 +513,68 @@ import {
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
+import { WeavraObservation, WeavraObserveInput } from "./weavra.ts";
+import {
+  WeavraControlApproval,
+  WeavraControlInput,
+  WeavraControlObservation,
+  WeavraControlObserveInput,
+  WeavraControlResponse,
+  WeavraControlTransportError,
+} from "./weavraControl.ts";
+import {
+  WeavraProjectSetupError,
+  WeavraProjectSetupInput,
+  WeavraProjectSetupResult,
+} from "./weavraProjectSetup.ts";
+import {
+  WeavraTask,
+  WeavraTaskCreateInput,
+  WeavraTaskReadInput,
+  WeavraTaskScopeInput,
+} from "./weavraTask.ts";
+import {
+  WeavraTaskAbortInput,
+  WeavraTaskAnalyzeInput,
+  WeavraTaskPrepareInput,
+  WeavraTaskConfirmInput,
+  WeavraTaskRecoverInput,
+  WeavraTaskReprepareInput,
+  WeavraTaskCommitDirtyBaselineInput,
+  WeavraTaskRunInput,
+  WeavraTaskResolveApprovalInput,
+  WeavraTaskEvidenceInput,
+  WeavraTaskEvidenceResult,
+  WeavraTaskFollowupInput,
+  WeavraTaskObservation,
+  WeavraTaskObserveInput,
+  WeavraTaskRpcError,
+} from "./weavraTaskRpc.ts";
+import { WeavraFitnessInput, WeavraFitnessResponse, WeavraFitnessError } from "./weavraFitness.ts";
+
 export const WS_METHODS = {
+  weavraObserve: "weavra.observe",
+  weavraControlObserve: "weavra.controlObserve",
+  weavraControl: "weavra.control",
+  weavraProjectSetup: "weavra.projectSetup",
+  weavraTaskList: "weavra.taskList",
+  weavraTaskRead: "weavra.taskRead",
+  weavraTaskFollowup: "weavra.taskFollowup",
+  weavraTaskCreate: "weavra.taskCreate",
+  weavraTaskAbort: "weavra.taskAbort",
+  weavraTaskAnalyze: "weavra.taskAnalyze",
+  weavraTaskPrepare: "weavra.taskPrepare",
+  weavraTaskReconcile: "weavra.taskReconcile",
+  weavraTaskConfirm: "weavra.taskConfirm",
+  weavraTaskRecover: "weavra.taskRecover",
+  weavraTaskReprepare: "weavra.taskReprepare",
+  weavraTaskCommitDirtyBaseline: "weavra.taskCommitDirtyBaseline",
+  weavraTaskCancel: "weavra.taskCancel",
+  weavraTaskResolveApproval: "weavra.taskResolveApproval",
+  weavraTaskReadApproval: "weavra.taskReadApproval",
+  weavraTaskEvidence: "weavra.taskEvidence",
+  weavraTaskObserve: "weavra.taskObserve",
+  weavraFitness: "weavra.fitness",
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -2665,7 +2726,164 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
   { error: EnvironmentAuthorizationError },
 ) {}
 
+const WsWeavraObserveRpc = Rpc.make(WS_METHODS.weavraObserve, {
+  payload: WeavraObserveInput,
+  success: WeavraObservation,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsWeavraControlRpc = Rpc.make(WS_METHODS.weavraControl, {
+  payload: WeavraControlInput,
+  success: WeavraControlResponse,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraControlTransportError]),
+});
+
+const WsWeavraControlObserveRpc = Rpc.make(WS_METHODS.weavraControlObserve, {
+  payload: WeavraControlObserveInput,
+  success: WeavraControlObservation,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsWeavraProjectSetupRpc = Rpc.make(WS_METHODS.weavraProjectSetup, {
+  payload: WeavraProjectSetupInput,
+  success: WeavraProjectSetupResult,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraProjectSetupError]),
+});
+
+const WsWeavraFitnessRpc = Rpc.make(WS_METHODS.weavraFitness, {
+  payload: WeavraFitnessInput,
+  success: WeavraFitnessResponse,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraFitnessError]),
+});
+
+const WsWeavraTaskListRpc = Rpc.make(WS_METHODS.weavraTaskList, {
+  payload: WeavraTaskScopeInput,
+  success: Schema.Array(WeavraTask),
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskReadRpc = Rpc.make(WS_METHODS.weavraTaskRead, {
+  payload: WeavraTaskReadInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskFollowupRpc = Rpc.make(WS_METHODS.weavraTaskFollowup, {
+  payload: WeavraTaskFollowupInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskCreateRpc = Rpc.make(WS_METHODS.weavraTaskCreate, {
+  payload: WeavraTaskCreateInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskAbortRpc = Rpc.make(WS_METHODS.weavraTaskAbort, {
+  payload: WeavraTaskAbortInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskAnalyzeRpc = Rpc.make(WS_METHODS.weavraTaskAnalyze, {
+  payload: WeavraTaskAnalyzeInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskPrepareRpc = Rpc.make(WS_METHODS.weavraTaskPrepare, {
+  payload: WeavraTaskPrepareInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskReconcileRpc = Rpc.make(WS_METHODS.weavraTaskReconcile, {
+  payload: WeavraTaskReadInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskConfirmRpc = Rpc.make(WS_METHODS.weavraTaskConfirm, {
+  payload: WeavraTaskConfirmInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskRecoverRpc = Rpc.make(WS_METHODS.weavraTaskRecover, {
+  payload: WeavraTaskRecoverInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskReprepareRpc = Rpc.make(WS_METHODS.weavraTaskReprepare, {
+  payload: WeavraTaskReprepareInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskCommitDirtyBaselineRpc = Rpc.make(WS_METHODS.weavraTaskCommitDirtyBaseline, {
+  payload: WeavraTaskCommitDirtyBaselineInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskCancelRpc = Rpc.make(WS_METHODS.weavraTaskCancel, {
+  payload: WeavraTaskRunInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskResolveApprovalRpc = Rpc.make(WS_METHODS.weavraTaskResolveApproval, {
+  payload: WeavraTaskResolveApprovalInput,
+  success: WeavraTask,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskReadApprovalRpc = Rpc.make(WS_METHODS.weavraTaskReadApproval, {
+  payload: WeavraTaskReadInput,
+  success: Schema.NullOr(WeavraControlApproval),
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskEvidenceRpc = Rpc.make(WS_METHODS.weavraTaskEvidence, {
+  payload: WeavraTaskEvidenceInput,
+  success: WeavraTaskEvidenceResult,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+});
+
+const WsWeavraTaskObserveRpc = Rpc.make(WS_METHODS.weavraTaskObserve, {
+  payload: WeavraTaskObserveInput,
+  success: WeavraTaskObservation,
+  error: Schema.Union([EnvironmentAuthorizationError, WeavraTaskRpcError]),
+  stream: true,
+});
+
 export const WsRpcGroup = RpcGroup.make(
+  WsWeavraObserveRpc,
+  WsWeavraControlObserveRpc,
+  WsWeavraControlRpc,
+  WsWeavraProjectSetupRpc,
+  WsWeavraFitnessRpc,
+  WsWeavraTaskListRpc,
+  WsWeavraTaskReadRpc,
+  WsWeavraTaskFollowupRpc,
+  WsWeavraTaskCreateRpc,
+  WsWeavraTaskAbortRpc,
+  WsWeavraTaskAnalyzeRpc,
+  WsWeavraTaskPrepareRpc,
+  WsWeavraTaskReconcileRpc,
+  WsWeavraTaskConfirmRpc,
+  WsWeavraTaskRecoverRpc,
+  WsWeavraTaskReprepareRpc,
+  WsWeavraTaskCommitDirtyBaselineRpc,
+  WsWeavraTaskCancelRpc,
+  WsWeavraTaskResolveApprovalRpc,
+  WsWeavraTaskReadApprovalRpc,
+  WsWeavraTaskEvidenceRpc,
+  WsWeavraTaskObserveRpc,
   WsIssuesListRpc,
   WsIssuesDetailRpc,
   WsIssuesCommentsRpc,

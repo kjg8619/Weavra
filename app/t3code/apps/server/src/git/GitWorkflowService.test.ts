@@ -1,10 +1,12 @@
 import { assert, it } from "@effect/vitest";
+import { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -12,8 +14,61 @@ import * as GitManager from "./GitManager.ts";
 import * as GitWorkflowService from "./GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import {
+  WorkspaceExecutionOwnership,
+  WorkspaceOwnershipError,
+} from "../workspace/WorkspaceExecutionOwnership.ts";
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowService", (it) => {
+  it.effect("refuses checkout and ref mutations before reaching Git on an owned checkout", () =>
+    Effect.gen(function* () {
+      const workflow = yield* GitWorkflowService.GitWorkflowService;
+      const cwd = "/owned-checkout";
+      const errors = yield* Effect.all([
+        workflow.pullCurrentBranch(cwd).pipe(Effect.flip),
+        workflow.createRef({ cwd, refName: "new-branch" }).pipe(Effect.flip),
+        workflow.switchRef({ cwd, refName: "existing-branch" }).pipe(Effect.flip),
+        workflow
+          .createWorktree({ cwd, refName: "existing-branch", path: "linked" })
+          .pipe(Effect.flip),
+        workflow.removeWorktree({ cwd, path: "linked" }).pipe(Effect.flip),
+      ]);
+      for (const error of errors) {
+        assert.equal(error.cwd, cwd);
+        assert.instanceOf(error.cause, WorkspaceOwnershipError);
+      }
+      const path = yield* Path.Path;
+      assert.deepEqual(
+        errors.map((error) => error.detail),
+        ["", "", "", path.join(cwd, "linked"), path.join(cwd, "linked")],
+      );
+    }).pipe(
+      Effect.provide(
+        GitWorkflowService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({}),
+              Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+              Layer.mock(GitManager.GitManager)({}),
+              Layer.mock(WorkspaceExecutionOwnership)({
+                environmentId: EnvironmentId.make("git-fence"),
+                withOperation: (input) =>
+                  Effect.sync(() => {
+                    assert.isTrue(input.sharedGitMetadata);
+                    return new WorkspaceOwnershipError({
+                      reason: "owned",
+                      cwd: input.cwd,
+                      detail: (input.additionalPaths ?? []).join(","),
+                    });
+                  }).pipe(Effect.flatMap(Effect.fail)),
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
   it.effect("finds a name among the refs of every namespace", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

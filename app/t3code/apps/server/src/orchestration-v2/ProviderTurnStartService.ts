@@ -44,6 +44,10 @@ import {
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
 } from "./Adapters/ClaudeAdapterV2.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import {
+  currentTaskAnalysis,
+  WorkspaceExecutionOwnership,
+} from "../workspace/WorkspaceExecutionOwnership.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -381,6 +385,7 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly threadId: ThreadId;
     readonly runId: RunId;
     readonly willRetry?: boolean;
+    readonly ownershipSequence?: number;
   }) => Effect.Effect<void, ProviderTurnStartError>;
   readonly failStartingRun: (input: {
     readonly threadId: ThreadId;
@@ -427,6 +432,7 @@ export const layer: Layer.Layer<
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const projects = yield* ProjectService.ProjectService;
+    const ownership = yield* Effect.serviceOption(WorkspaceExecutionOwnership);
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -891,6 +897,18 @@ export const layer: Layer.Layer<
         });
         return;
       }
+      const controlledAnalysis = (yield* currentTaskAnalysis) !== undefined;
+      if (controlledAnalysis && providerMessage.text.trimStart().startsWith("/")) {
+        yield* settleStartFailure({
+          signal: "provider-turn-start-failure",
+          title: "Controlled analysis accepts plain prompts only",
+          error: new ProviderTurnStartError({
+            runId,
+            cause: "Native commands are unavailable during controlled analysis.",
+          }),
+        });
+        return;
+      }
       if (
         providerMessage.attachments.length === 0 &&
         providerMessage.text.trimStart().startsWith("/")
@@ -992,7 +1010,9 @@ export const layer: Layer.Layer<
           return;
         }
       }
-      const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
+      const recreateResult = yield* Effect.result(
+        controlledAnalysis ? Effect.undefined : restoreMissingWorktree(projection.thread),
+      );
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
         const { worktreePath } = projection.thread;
@@ -1013,8 +1033,9 @@ export const layer: Layer.Layer<
       }
       if (recreateResult.success !== undefined)
         yield* worktreeRestore.markSetupPending(recreateResult.success.worktreePath);
-      const recreated =
-        recreateResult.success ?? (yield* worktreeRestore.pendingSetup(projection.thread));
+      const recreated = controlledAnalysis
+        ? undefined
+        : (recreateResult.success ?? (yield* worktreeRestore.pendingSetup(projection.thread)));
       if (recreated !== undefined) {
         const { project, worktreePath } = recreated;
         // Opening the setup terminal takes its own workspace lease.
@@ -1097,9 +1118,25 @@ export const layer: Layer.Layer<
       });
       const { isCurrentAttemptInStatus } = runControls;
 
+      if (
+        controlledAnalysis &&
+        (providerThread.nativeThreadRef?.driver ?? providerThread.driver) !== "codex"
+      ) {
+        yield* settleStartFailure({
+          signal: "provider-turn-start-failure",
+          title: "Controlled task analysis requires Codex",
+          error: new ProviderTurnStartError({
+            runId,
+            cause: "Controlled analysis requires Codex.",
+          }),
+        });
+        return;
+      }
       const resolvedPolicy = yield* runtimePolicy
         .resolve({
-          thread: projection.thread,
+          thread: controlledAnalysis
+            ? { ...projection.thread, runtimeMode: "approval-required", interactionMode: "plan" }
+            : projection.thread,
           modelSelection: run.modelSelection,
         })
         .pipe(Effect.result);
@@ -1114,7 +1151,15 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const resolvedRuntimePolicy = resolvedPolicy.success;
+      const resolvedRuntimePolicy = controlledAnalysis
+        ? {
+            ...resolvedPolicy.success,
+            runtimeMode: "approval-required" as const,
+            interactionMode: "plan" as const,
+            approvalPolicy: "never",
+            sandboxPolicy: { type: "readOnly" },
+          }
+        : resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
@@ -2378,8 +2423,8 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: now,
         startedModes: {
-          runtimeMode: projection.thread.runtimeMode,
-          interactionMode: projection.thread.interactionMode,
+          runtimeMode: controlledAnalysis ? "approval-required" : projection.thread.runtimeMode,
+          interactionMode: controlledAnalysis ? "plan" : projection.thread.interactionMode,
         },
       };
       const runningRootNode: OrchestrationV2ExecutionNode = {
@@ -2871,33 +2916,65 @@ export const layer: Layer.Layer<
             ),
             Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
           );
-          const providerTurn = yield* cwd === undefined
-            ? startSettled
-            : withTurnStartReservation(
-                fileSystem,
-                path,
-                path.resolve(cwd),
-                thread.worktreePath === null
-                  ? startSettled
-                  : withWorkspaceLease(path.resolve(thread.worktreePath), startSettled),
+          const execute = Effect.gen(function* () {
+            const providerTurn = yield* cwd === undefined
+              ? startSettled
+              : withTurnStartReservation(
+                  fileSystem,
+                  path,
+                  path.resolve(cwd),
+                  thread.worktreePath === null
+                    ? startSettled
+                    : withWorkspaceLease(path.resolve(thread.worktreePath), startSettled),
+                );
+            if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
+              yield* providerTurn.worktreeSetup;
+            } else if (providerTurn !== undefined) {
+              // Run execution owns finalization after the running write. A later
+              // failure must not settle a replacement attempt committed by steering.
+              yield* providerTurn.pipe(
+                Effect.catchCauseIf(
+                  (cause) => !Cause.hasInterruptsOnly(cause),
+                  (cause) =>
+                    Effect.logWarning(
+                      "Run execution failed after starting",
+                      { runId: input.runId },
+                      cause,
+                    ),
+                ),
               );
-          if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
-            yield* providerTurn.worktreeSetup;
-          } else if (providerTurn !== undefined) {
-            // Run execution owns finalization after the running write. A later
-            // failure must not settle a replacement attempt committed by steering.
-            yield* providerTurn.pipe(
-              Effect.catchCauseIf(
-                (cause) => !Cause.hasInterruptsOnly(cause),
-                (cause) =>
-                  Effect.logWarning(
-                    "Run execution failed after starting",
-                    { runId: input.runId },
-                    cause,
-                  ),
+            }
+          });
+          if (Option.isNone(ownership)) return yield* execute;
+          if (cwd === undefined) {
+            return yield* new ProviderTurnStartError({
+              runId: input.runId,
+              cause: "Cannot establish the workspace for this queued turn.",
+            });
+          }
+          const candidate = yield* projectionStore.getRun(input.threadId, input.runId);
+          if (candidate?.status !== "starting") return;
+          return yield* ownership.value
+            .withStoredTaskAnalysis(
+              input.runId,
+              cwd,
+              ownership.value.withOperation(
+                {
+                  cwd,
+                  kind: "provider",
+                  threadId: input.threadId,
+                  ownershipSequence: input.ownershipSequence ?? 0,
+                },
+                execute,
+              ),
+            )
+            .pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  if (error._tag === "WorkspaceOwnershipError") startingRun = candidate;
+                }),
               ),
             );
-          }
         }).pipe(
           Effect.catchCauseIf(
             (cause) => !Cause.hasInterruptsOnly(cause),

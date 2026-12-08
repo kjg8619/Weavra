@@ -29,7 +29,6 @@ const tracedConnectionRequests = new Map([
 ]);
 
 const relayOrigin = new URL(RELAY_URL).origin;
-const relayConnectPath = /^\/v1\/environments\/[^/]+\/connect$/;
 let tracedRequestCount = 0;
 
 function makePrefetchedResponse(
@@ -76,19 +75,14 @@ function makePrefetchedResponse(
 }
 
 const traceStartupFetch: typeof platformFetch = (input, init) => {
-  if (!startupTraceIsActive()) return platformFetch(input, init);
   const url = typeof input === "string" || input instanceof URL ? input : input.url;
   const endpoint = URL.parse(url);
-  if (endpoint === null) return platformFetch(input, init);
+  if (endpoint?.origin === relayOrigin) {
+    return Promise.reject(new TypeError("Weavra relay service is unavailable."));
+  }
+  if (endpoint === null || !startupTraceIsActive()) return platformFetch(input, init);
   const path = endpoint.pathname;
-  const request =
-    endpoint.origin === relayOrigin
-      ? path === "/v1/client/dpop-token"
-        ? "T3 Connect DPoP token"
-        : relayConnectPath.test(path)
-          ? "T3 Connect environment route"
-          : undefined
-      : tracedConnectionRequests.get(path);
+  const request = tracedConnectionRequests.get(path);
   if (request === undefined) return platformFetch(input, init);
   const requestId = ++tracedRequestCount;
   markStartupPhase(`${request} requested #${requestId}`);

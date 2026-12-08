@@ -75,10 +75,36 @@ const makeServerConfig = Effect.fn(function* (baseDir: string) {
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmentLive", (it) => {
-  it.effect("publishes proven install ownership only for manually updated servers", () =>
+  it.effect("advertises project setup only for an explicitly configured Runtime", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const platform = yield* HostProcess.Platform;
+      const baseDir = yield* fs.makeTempDirectoryScoped();
+      const readDescriptor = Effect.gen(function* () {
+        const server = yield* ServerEnvironment.ServerEnvironment;
+        return yield* server.getDescriptor;
+      }).pipe(Effect.provide(layerServerEnvironment(baseDir)));
+      for (const [environment, expected] of [
+        [{}, undefined],
+        [{ T3_WEAVRA_CONTROL: "1", T3_WEAVRA_EXECUTABLE: "weavra" }, undefined],
+        [{ T3_WEAVRA_CONTROL: "1", T3_WEAVRA_EXECUTABLE: `${baseDir}/weavra\n` }, undefined],
+        [{ T3_WEAVRA_CONTROL: "1", T3_WEAVRA_EXECUTABLE: `${baseDir}/weavra` }, true],
+      ] as const) {
+        const descriptor = yield* readDescriptor.pipe(
+          Effect.provideService(HostProcess.Environment, environment),
+        );
+        expect(descriptor.capabilities.weavraProjectSetup).toBe(expected);
+        expect(descriptor.capabilities.weavraTaskLifecycle).toBe(expected);
+        expect(descriptor.capabilities.weavraTaskAnalysis).toBe(expected);
+        expect(descriptor.capabilities.weavraTaskPreparation).toBe(expected);
+        expect(descriptor.capabilities.weavraTaskConfirmation).toBe(expected);
+        expect(descriptor.capabilities.weavraTaskDiscovery).toBe(true);
+      }
+    }),
+  );
+
+  it.effect("does not advertise upstream installation or updates for a legacy npm launcher", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
       const prefix = `${baseDir}/node`;
       const entry = `${prefix}/lib/node_modules/t3/dist/bin.mjs`;
@@ -107,12 +133,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           Effect.provideService(HostProcess.IsExecutable, false),
           Effect.provideService(HostProcess.Environment, {}),
         );
-        expect(descriptor.capabilities.serverInstallation).toEqual(
-          mode === "web" && platform !== "win32" ? { kind: "npm-global", prefix } : undefined,
-        );
-        expect(descriptor.capabilities.serverSelfUpdate).toBe(
-          mode === "web" ? undefined : "desktop-managed",
-        );
+        expect(descriptor.capabilities.serverInstallation).toBeUndefined();
+        expect(descriptor.capabilities.serverSelfUpdate).toBeUndefined();
+        expect(descriptor.capabilities.npmReleaseLookup).toBeUndefined();
         expect(descriptor.capabilities).toMatchObject({
           settledWorktreeCleanup: true,
           storageCleanupRun: true,
@@ -123,12 +146,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       }
     }),
   );
-  it.effect.each([
-    { desktopAppUpdate: false, advertised: undefined },
-    { desktopAppUpdate: true, advertised: true },
-  ])(
-    "advertises desktop app updates only when the desktop can install them ($desktopAppUpdate)",
-    ({ desktopAppUpdate, advertised }) =>
+  it.effect.each([false, true])(
+    "does not advertise inherited updates even when desktopAppUpdate is %s",
+    (desktopAppUpdate) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const baseDir = yield* fs.makeTempDirectoryScoped();
@@ -160,10 +180,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           desktopAppChannelSwitch: capabilities.desktopAppChannelSwitch,
           serverSelfUpdateProgress: capabilities.serverSelfUpdateProgress,
         }).toEqual({
-          serverSelfUpdate: "desktop-managed",
-          desktopAppUpdate: advertised,
-          desktopAppChannelSwitch: advertised,
-          serverSelfUpdateProgress: advertised,
+          serverSelfUpdate: undefined,
+          desktopAppUpdate: undefined,
+          desktopAppChannelSwitch: undefined,
+          serverSelfUpdateProgress: undefined,
         });
       }),
   );

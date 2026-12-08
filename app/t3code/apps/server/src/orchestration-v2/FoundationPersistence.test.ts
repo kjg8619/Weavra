@@ -7,6 +7,7 @@ import {
   CheckpointScopeId,
   CommandId,
   ContextTransferId,
+  EnvironmentId,
   EventId,
   MessageId,
   type ModelSelection,
@@ -25,6 +26,10 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  WeavraTask,
+  WeavraControlTransportError,
+  WeavraTaskId,
+  WeavraExecutionId,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -33,6 +38,7 @@ import * as Queue from "effect/Queue";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Exit from "effect/Exit";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -55,6 +61,35 @@ import { vi } from "vite-plus/test";
 import * as ServerSettings from "../serverSettings.ts";
 import { LIVE_STREAM_MAX_ITEMS, LiveStreamBufferError } from "./LiveStreamBudget.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import * as ApplicationReceipts from "../persistence/OrchestrationCommandReceipts.ts";
+import { appendTaskFollowup } from "../weavra/TaskFollowup.ts";
+import { abortUnconfirmedTask } from "../weavra/TaskAbort.ts";
+import { analyzeTask } from "../weavra/TaskAnalyze.ts";
+import { OrchestratorV2 } from "./Orchestrator.ts";
+import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { createTask } from "../weavra/TaskCreate.ts";
+import { prepareTask } from "../weavra/TaskPrepare.ts";
+import { recoverTask } from "../weavra/TaskReconcile.ts";
+import { confirmTask } from "../weavra/TaskConfirm.ts";
+import { reprepareTask } from "../weavra/TaskReprepare.ts";
+import { controlTaskRun } from "../weavra/TaskRunControl.ts";
+import { stableStringify } from "@t3tools/shared/relaySigning";
+import { sha256Hex } from "@t3tools/shared/sha256";
+import {
+  dispatchTaskTransition,
+  listWeavraOwnership,
+  listWeavraTasks,
+} from "../weavra/TaskPersistence.ts";
+import { RuntimeController } from "../weavra/RuntimeController.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
+import {
+  currentTaskAnalysis,
+  QueuedOwnershipSequence,
+  WorkspaceExecutionOwnership,
+} from "../workspace/WorkspaceExecutionOwnership.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -95,6 +130,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
 
 const isLiveStreamBufferError = Schema.is(LiveStreamBufferError);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeWeavraTask = Schema.decodeEffect(WeavraTask);
 
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerEventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(layerDatabase));
@@ -127,6 +163,37 @@ const layerTest = Layer.mergeAll(
   IdAllocator.layer,
   layerProjectionMaintenanceProvided,
   layerProjectionReplayProvided,
+);
+
+it.effect(
+  "keeps the winning Weavra task fingerprint when a duplicate receipt loses insertion",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const commandId = CommandId.make("task-fingerprint-test");
+      const receipt = {
+        commandId,
+        threadId: ThreadId.make("task-thread"),
+        commandType: "thread.weavra-task.set",
+        acceptedAt: yield* DateTime.now,
+        resultSequence: 1,
+        status: "accepted",
+        error: null,
+      } as const;
+      const first = "sha256:" + "1".repeat(64);
+      const second = "sha256:" + "2".repeat(64);
+      assert.isTrue(yield* store.insertIfAbsent({ ...receipt, taskFingerprint: first }));
+      assert.isFalse(yield* store.insertIfAbsent({ ...receipt, taskFingerprint: second }));
+      assert.equal(
+        Option.getOrThrow(yield* store.getByCommandId(commandId)).taskFingerprint,
+        first,
+      );
+      yield* store.upsert({ ...receipt, taskFingerprint: second });
+      assert.equal(
+        Option.getOrThrow(yield* store.getByCommandId(commandId)).taskFingerprint,
+        second,
+      );
+    }).pipe(Effect.provide(layerCommandReceiptStoreProvided)),
 );
 
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -731,6 +798,943 @@ it.effect.each([false])("groups shutdown commits with rollback=%s", (fail) => {
 });
 
 it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
+  it.effect("persists a fresh task from Runtime checkout evidence and replays it", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const sink = yield* EventSink.EventSinkV2;
+      const store = yield* EventStore.EventStoreV2;
+      const now = yield* DateTime.now;
+      const cwd = "/fixture/project";
+      const thread = makeThread(ThreadId.make("fresh-task-create"), now);
+      const environmentId = EnvironmentId.make("fresh-task-environment");
+      const input = {
+        environmentId,
+        projectId: thread.projectId,
+        threadId: thread.id,
+        commandId: CommandId.make("fresh-task-create"),
+      };
+      const target = { workspaceRoot: cwd, worktreePath: null };
+      const checkout = {
+        canonicalCwd: cwd,
+        repositoryRoot: cwd,
+        headCommit: "a".repeat(40),
+        workspaceDigest: `sha256:${"b".repeat(64)}`,
+      };
+      yield* sql`
+        INSERT INTO projection_projects
+          (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+        VALUES (${thread.projectId}, 'Fresh task', ${cwd}, '[]',
+                ${DateTime.formatIso(now)}, ${DateTime.formatIso(now)})
+      `;
+      yield* sink.write({ events: [threadCreatedEvent({ id: "fresh-task-thread", thread, now })] });
+      let checkoutCalls = 0;
+      let mismatch = true;
+      let wrongGoal = false;
+      const fixtures = Layer.mergeAll(
+        ThreadCommandExecutor.layer,
+        Path.layer,
+        NodeCrypto.layer,
+        FileSystem.layerNoop({
+          stat: () => Effect.succeed({ type: "File", mode: 0o755 } as FileSystem.File.Info),
+          realPath: (value) => Effect.succeed(value),
+          exists: (path) => Effect.succeed(!path.endsWith("/writer.lock")),
+        }),
+        Layer.mock(ProviderRegistry)({}),
+        Layer.mock(RuntimeController)({
+          command: ({ request }) =>
+            Effect.sync(() => {
+              if (request.type !== "workflow.prepare" || request.task === undefined)
+                throw new Error("Expected a bound preparation request");
+              const { analysisContext, taskId, environmentId, projectId, threadId, checkout } =
+                request.task;
+              const digest = `sha256:${"a".repeat(64)}`;
+              return {
+                protocolVersion: 1,
+                runId: null,
+                stateRevision: null,
+                projectRevision: 1,
+                eventId: null,
+                timestamp: 1,
+                type: "control_response",
+                id: request.id,
+                command: "workflow.prepare",
+                ownerId: "owner-1",
+                success: true,
+                data: {
+                  kind: "prepared",
+                  preview: {
+                    taskBinding: {
+                      taskId,
+                      environmentId,
+                      projectId,
+                      threadId,
+                      checkout,
+                      executionId: WeavraExecutionId.make("22222222-2222-4222-8222-222222222222"),
+                      packetVersion: analysisContext.packetVersion,
+                      advisoryDigest: mismatch
+                        ? digest
+                        : `sha256:${sha256Hex(stableStringify({ domain: "weavra.analysis-context.v1", packet: analysisContext }))}`,
+                    },
+                    configDigest: digest,
+                    previewId: "preview-1",
+                    previewDigest: digest,
+                    ownerId: "owner-1",
+                    projectRevision: 1,
+                    expiresAt: 9999999999999,
+                    goal: wrongGoal ? "Unreviewed goal" : request.goal,
+                    workflow: "STANDARD",
+                    executionMode: "EDIT",
+                    risk: "R1",
+                    allowedPaths: ["src"],
+                    checks: [],
+                    acceptanceCriteria: [
+                      {
+                        id: "AC-001",
+                        statement: "Parsing works",
+                        checkIds: [],
+                        reviewRequired: true,
+                      },
+                    ],
+                    taskContractDigest: digest,
+                    recipe: null,
+                    configuration: {
+                      mutationMode: "strict",
+                      verifierTrustMode: "strict",
+                      verifierSandboxMode: "disabled",
+                      contextPackMode: "bounded",
+                      verificationRepairMode: "disabled",
+                      lspEnabled: false,
+                    },
+                  },
+                },
+              } as const;
+            }),
+          observe: () =>
+            Stream.make({
+              status: "CONNECTED",
+              stale: false,
+              errorCode: null,
+              observedAt: 1,
+              capabilities: null,
+              state: {
+                ownerId: "owner-1",
+                nextRequestId: "owner-1:1",
+                projectRevision: 1,
+                stateRevision: 1,
+                ownedRunId: null,
+                busy: false,
+                cancelling: false,
+                startFailure: null,
+                preview: null,
+                browserPreview: null,
+                factPreview: null,
+                projectFacts: { status: "available", entries: [] },
+                pendingApproval: null,
+                snapshot: {
+                  status: {
+                    source: "durable-canonical-state",
+                    ownerObserved: false,
+                    state: "available",
+                    writerPresent: false,
+                    run: null,
+                  },
+                  graph: null,
+                  graphAvailable: false,
+                  evidence: null,
+                  configuration: {
+                    source: "project-config-not-frozen-run-config",
+                    status: "missing",
+                  },
+                },
+              },
+            }),
+          checkout: ({ request }, threadId) =>
+            Effect.sync(() => {
+              checkoutCalls++;
+              assert.equal(threadId, input.threadId);
+              return {
+                protocolVersion: 1,
+                runId: null,
+                stateRevision: null,
+                projectRevision: null,
+                eventId: null,
+                timestamp: 1,
+                type: "control_response",
+                id: request.id,
+                command: "workflow.checkout",
+                ownerId: "owner-1",
+                success: true,
+                data: { kind: "checkout-identity", checkout },
+              } as const;
+            }),
+        }),
+        Layer.effect(
+          WorkspaceExecutionOwnership,
+          Effect.gen(function* () {
+            const receipts = yield* ApplicationReceipts.OrchestrationCommandReceiptRepository;
+            return yield* Layer.build(
+              Layer.mock(WorkspaceExecutionOwnership)({
+                environmentId,
+                resolveTarget: () => Effect.succeed({ ...input, target, ...checkout }),
+                withTaskControl: (_id, revision, operation) => {
+                  assert.equal(revision, 1);
+                  return operation;
+                },
+                updateTask: (command) =>
+                  dispatchTaskTransition(command).pipe(
+                    Effect.provideService(SqlClient.SqlClient, sql),
+                    Effect.provideService(EventStore.EventStoreV2, store),
+                    Effect.provideService(
+                      ApplicationReceipts.OrchestrationCommandReceiptRepository,
+                      receipts,
+                    ),
+                    Effect.provideService(ServerEnvironmentIdentity, {
+                      getEnvironmentId: Effect.succeed(environmentId),
+                    }),
+                    Effect.orDie,
+                  ),
+              }),
+            ).pipe(Effect.map(Context.get(WorkspaceExecutionOwnership)));
+          }),
+        ),
+      ).pipe(Layer.provide(ApplicationReceipts.layer));
+      const [created, replayed, original, prepared] = yield* Effect.gen(function* () {
+        const created = yield* createTask(input);
+        const replayed = yield* createTask(input);
+        assert.equal(checkoutCalls, 1);
+        const preparation = {
+          task: {
+            environmentId,
+            projectId: thread.projectId,
+            threadId: thread.id,
+            taskId: created.id,
+          },
+          expectedRevision: created.revision,
+          draft: {
+            context: {
+              version: 1,
+              packetVersion: 1,
+              authority: "ADVISORY_ONLY",
+              reviewedAt: 1,
+              symptom: "Parsing fails",
+              observations: [],
+              candidateCause: null,
+              uncertainties: [],
+              sourceReferences: [],
+              constraints: [],
+            },
+            goal: "Fix parsing",
+            acceptanceStatements: ["Parsing works"],
+          },
+        } as const;
+        const rejected = yield* prepareTask(preparation).pipe(Effect.flip);
+        assert.deepEqual(rejected.prepareReason, { kind: "preview", code: "BINDING_MISMATCH" });
+        assert.deepEqual(yield* listWeavraTasks(preparation.task, created.id), [created]);
+        mismatch = false;
+        wrongGoal = true;
+        const unreviewed = yield* prepareTask(preparation).pipe(Effect.flip);
+        assert.deepEqual(unreviewed.prepareReason, { kind: "preview", code: "BINDING_MISMATCH" });
+        assert.deepEqual(yield* listWeavraTasks(preparation.task, created.id), [created]);
+        wrongGoal = false;
+        const prepared = yield* prepareTask(preparation);
+        const conflict = yield* reprepareTask({
+          ...preparation,
+          expectedRevision: prepared.revision,
+          commandId: input.commandId,
+        }).pipe(Effect.flip);
+        assert.equal(conflict.code, "COMMAND_CONFLICT");
+        assert.deepEqual(yield* listWeavraTasks(preparation.task, created.id), [prepared]);
+        const replacement = {
+          ...preparation,
+          expectedRevision: prepared.revision,
+          commandId: CommandId.make("replace-preview"),
+        };
+        const next = yield* reprepareTask(replacement);
+        assert.notEqual(next.id, created.id);
+        assert.equal(next.execution?.confirmCommandId, null);
+        const callsAfterReplacement = checkoutCalls;
+        assert.deepEqual(yield* reprepareTask(replacement), next);
+        assert.equal(
+          checkoutCalls,
+          callsAfterReplacement,
+          "exact replay must not collect checkout evidence again",
+        );
+        const changed = yield* reprepareTask({
+          ...replacement,
+          draft: { ...replacement.draft, goal: "Changed draft" },
+        }).pipe(Effect.flip);
+        assert.equal(changed.code, "COMMAND_CONFLICT");
+        return [created, replayed, prepared, next] as const;
+      }).pipe(
+        Effect.provideServiceEffect(
+          WorkspaceExecutionOwnership,
+          Effect.map(WorkspaceExecutionOwnership, (owner) => {
+            const move = (
+              taskId: WeavraTaskId,
+              revision: number | undefined,
+              state: "draining" | "released",
+            ) =>
+              Effect.gen(function* () {
+                const [current] = yield* listWeavraTasks(input, taskId);
+                assert.ok(current);
+                if (revision !== undefined) assert.equal(current.revision, revision);
+                const next = {
+                  ...current,
+                  phase: state === "draining" ? ("handoff" as const) : ("finished" as const),
+                  revision: current.revision + 1,
+                  ownership: { state, generation: current.ownership.generation + 1 },
+                };
+                yield* owner.updateTask({
+                  type: "thread.weavra-task.set",
+                  threadId: current.threadId,
+                  commandId: CommandId.make(`fixture-${state}-${taskId}`),
+                  expectedRevision: current.revision,
+                  expectedOwnershipGeneration: current.ownership.generation,
+                  task: next,
+                });
+                return next;
+              }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
+            return {
+              ...owner,
+              closeAdmission: (id, revision) => move(id, revision, "draining"),
+              drain: () => Effect.undefined,
+              releaseAnalysis: (id, revision) => move(id, revision, "released"),
+            };
+          }),
+        ),
+        Effect.provide(
+          fixtures.pipe(Layer.provideMerge(Layer.merge(ProjectStore.layer, NodeServices.layer))),
+        ),
+        Effect.provideService(HostProcess.Environment, {
+          T3_WEAVRA_CONTROL: "1",
+          T3_WEAVRA_EXECUTABLE: "/fixture/weavra",
+        }),
+      );
+      assert.deepEqual(created.checkout, checkout);
+      assert.deepEqual(created, replayed);
+      assert.equal(prepared.phase, "awaiting-confirmation");
+      assert.equal(prepared.execution?.confirmCommandId, null);
+      assert.equal((yield* listWeavraOwnership())[0]?.taskId, prepared.id);
+      const [released] = yield* listWeavraTasks(input, created.id);
+      assert.equal(released?.ownership.state, "released");
+      assert.deepEqual(released?.execution, original.execution);
+      assert.deepEqual(yield* listWeavraTasks(input, prepared.id), [prepared]);
+
+      const execution = prepared.execution;
+      assert.ok(execution);
+      const confirmCommandId = CommandId.make("task-receipt-confirm");
+      const found = {
+        status: "FOUND",
+        executionId: execution.binding.executionId,
+        admission: {
+          metadata: {
+            binding: execution.binding,
+            previewDigest: execution.previewDigest,
+            configDigest: execution.configDigest,
+            confirmedProjectRevision: execution.confirmedProjectRevision,
+            admittedProjectRevision: execution.confirmedProjectRevision + 1,
+          },
+          outcome: { status: "STARTED", runId: "receipt-run" },
+          cleanup: "UNCONFIRMED",
+          acceptedAt: 1,
+          updatedAt: 2,
+        },
+        run: { runId: "receipt-run", revision: 2, status: "RUNNING" },
+      } as const;
+      const scope = { ...input, taskId: prepared.id };
+      let receiptReads = 0;
+      let observeRunning = false;
+      const ordering: string[] = [];
+      const transition = (task: WeavraTask) =>
+        dispatchTaskTransition({
+          type: "thread.weavra-task.set",
+          threadId: task.threadId,
+          commandId: CommandId.make(`reconciliation-${task.revision}`),
+          expectedRevision: task.revision - 1,
+          expectedOwnershipGeneration: task.ownership.generation - 1,
+          task,
+        }).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.provideService(EventStore.EventStoreV2, store),
+          Effect.provide(ApplicationReceipts.layer),
+          Effect.provideService(ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(environmentId),
+          }),
+          Effect.orDie,
+        );
+      const readCurrent = Effect.gen(function* () {
+        const [current] = yield* listWeavraTasks(scope, scope.taskId);
+        assert.ok(current);
+        return current;
+      }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
+      const move = (state: WeavraTask["ownership"]["state"], phase: WeavraTask["phase"]) =>
+        Effect.gen(function* () {
+          const current = yield* readCurrent;
+          const next = {
+            ...current,
+            phase,
+            revision: current.revision + 1,
+            ownership: { state, generation: current.ownership.generation + 1 },
+          };
+          yield* transition(next);
+          return next;
+        }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+      const [updated, replayedConfirmation, recovered] = yield* Effect.gen(function* () {
+        const staleRecovery = yield* recoverTask({
+          task: scope,
+          expectedRevision: prepared.revision - 1,
+        }).pipe(Effect.flip);
+        assert.equal(staleRecovery.code, "STALE_REVISION");
+        const first = yield* confirmTask({
+          task: scope,
+          commandId: confirmCommandId,
+          expectedRevision: prepared.revision,
+        });
+        assert.equal(first.phase, "attention-required");
+        const unknownRecovery = yield* recoverTask({
+          task: scope,
+          expectedRevision: first.revision,
+        }).pipe(Effect.flip);
+        assert.equal(unknownRecovery.code, "RECOVERY_UNKNOWN");
+        const conflict = yield* confirmTask({
+          task: scope,
+          commandId: CommandId.make("different-confirmation"),
+          expectedRevision: prepared.revision,
+        }).pipe(Effect.flip);
+        assert.equal(conflict.code, "ALREADY_CONFIRMED");
+        const replay = yield* confirmTask({
+          task: scope,
+          commandId: confirmCommandId,
+          expectedRevision: prepared.revision,
+        });
+        const selection = { task: scope, expectedRunId: found.run.runId, expectedStateRevision: 1 };
+        const wrongRun = yield* controlTaskRun({ ...selection, expectedRunId: "another-run" }).pipe(
+          Effect.flip,
+        );
+        assert.equal(wrongRun.code, "RUN_MISMATCH");
+        observeRunning = true;
+        const wrongApproval = yield* controlTaskRun({
+          ...selection,
+          approvalId: "another-approval",
+          decision: "approve",
+        }).pipe(Effect.flip);
+        assert.equal(wrongApproval.code, "APPROVAL_MISMATCH");
+        observeRunning = false;
+        const afterControl = yield* readCurrent;
+        const recovery = yield* recoverTask({
+          task: scope,
+          expectedRevision: afterControl.revision,
+        });
+        return [first, replay, recovery] as const;
+      }).pipe(
+        Effect.provideServiceEffect(
+          RuntimeController,
+          Effect.map(RuntimeController, (controller) => ({
+            ...controller,
+            observe: (...args) =>
+              controller.observe(...args).pipe(
+                Stream.map((observation) => ({
+                  ...observation,
+                  state:
+                    observation.state === null
+                      ? null
+                      : {
+                          ...observation.state,
+                          preview: execution.preview ?? null,
+                          ...(observeRunning && {
+                            busy: true,
+                            ownedRunId: found.run.runId,
+                            snapshot: {
+                              ...observation.state.snapshot,
+                              status: {
+                                source: "durable-canonical-state" as const,
+                                ownerObserved: false as const,
+                                state: "available" as const,
+                                writerPresent: true,
+                                run: {
+                                  runId: found.run.runId,
+                                  status: "RUNNING" as const,
+                                  phase: "PREFLIGHT",
+                                  workflow: "STANDARD" as const,
+                                  risk: "R1" as const,
+                                  executionMode: "EDIT" as const,
+                                  codeRevision: 0,
+                                  currentStep: null,
+                                  activeAgentCount: 0,
+                                  taskContractDigest: null,
+                                  createdAt: 1,
+                                  updatedAt: 2,
+                                },
+                              },
+                            },
+                          }),
+                        },
+                })),
+              ),
+            command: ({ request }) =>
+              Effect.gen(function* () {
+                const current = yield* readCurrent;
+                assert.equal(current.execution?.confirmCommandId, confirmCommandId);
+                if (request.type === "workflow.recover") {
+                  assert.equal(current.ownership.state, "reconciling");
+                  assert.deepEqual(request.metadata, found.admission.metadata);
+                  ordering.push("recover");
+                  return {
+                    protocolVersion: 1,
+                    runId: null,
+                    stateRevision: null,
+                    projectRevision: null,
+                    eventId: null,
+                    timestamp: 4,
+                    type: "control_response",
+                    id: request.id,
+                    command: "workflow.recover",
+                    ownerId: "owner-1",
+                    success: true,
+                    data: {
+                      kind: "task-recovery",
+                      disposition: "NOT_RECOVERED",
+                      reason: "CLEANUP_UNCONFIRMED",
+                      cleanup: "UNCONFIRMED",
+                      receipt: found,
+                    },
+                  } as const;
+                }
+                assert.equal(current.ownership.state, "runtime");
+                assert.equal(request.type, "workflow.confirm");
+                ordering.push("send");
+                return yield* new WeavraControlTransportError({ code: "TRANSPORT_CLOSED" });
+              }),
+            receipt: (projectId, threadId, request) =>
+              Effect.sync(() => {
+                receiptReads++;
+                assert.equal(projectId, prepared.projectId);
+                assert.equal(threadId, prepared.threadId);
+                assert.equal(request.executionId, found.executionId);
+                return {
+                  protocolVersion: 1,
+                  runId: null,
+                  stateRevision: null,
+                  projectRevision: null,
+                  eventId: null,
+                  timestamp: 3,
+                  type: "control_response",
+                  id: request.id,
+                  command: "workflow.receipt",
+                  ownerId: "owner-1",
+                  success: true,
+                  data: {
+                    kind: "task-receipt",
+                    receipt:
+                      receiptReads === 1
+                        ? { status: "UNKNOWN", executionId: found.executionId }
+                        : found,
+                  },
+                } as const;
+              }),
+          })),
+        ),
+        Effect.provideServiceEffect(
+          WorkspaceExecutionOwnership,
+          Effect.map(WorkspaceExecutionOwnership, (owner) => ({
+            ...owner,
+            closeAdmission: () => move("draining", "handoff"),
+            drain: () =>
+              Effect.gen(function* () {
+                const current = yield* readCurrent;
+                ordering.push(
+                  current.execution?.confirmCommandId == null ? "drain" : "drain-intent",
+                );
+                return undefined;
+              }),
+            markRuntime: () => move("runtime", "handoff"),
+            reconcile: () => move("reconciling", "attention-required"),
+            withTaskControl: (_id, _revision, operation) => operation,
+          })),
+        ),
+        Effect.provide(fixtures),
+        Effect.provideService(HostProcess.Environment, {
+          T3_WEAVRA_CONTROL: "1",
+          T3_WEAVRA_EXECUTABLE: "/fixture/weavra",
+        }),
+      );
+      assert.equal(receiptReads, 3);
+      assert.deepEqual(ordering, ["drain", "drain-intent", "send", "recover"]);
+      assert.equal(updated.execution?.receipt?.status, "UNKNOWN");
+      assert.equal(replayedConfirmation.phase, "running");
+      assert.deepEqual(replayedConfirmation.execution?.receipt, found);
+      assert.equal(recovered.phase, "attention-required");
+      assert.deepEqual(recovered.execution?.receipt, found);
+      const current = recovered;
+      assert.ok(current.execution);
+      const rollback = yield* dispatchTaskTransition({
+        type: "thread.weavra-task.set",
+        threadId: current.threadId,
+        commandId: CommandId.make("task-receipt-stale-read"),
+        expectedRevision: current.revision,
+        expectedOwnershipGeneration: current.ownership.generation,
+        task: {
+          ...current,
+          revision: current.revision + 1,
+          ownership: { ...current.ownership, generation: current.ownership.generation + 1 },
+          execution: {
+            ...current.execution,
+            receipt: { status: "UNKNOWN", executionId: found.executionId },
+          },
+        },
+      }).pipe(
+        Effect.provide(ApplicationReceipts.layer),
+        Effect.provideService(ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+        Effect.flip,
+      );
+      assert.equal(rollback._tag, "PersistenceSqlError");
+      assert.deepEqual(yield* readCurrent, current);
+    }),
+  );
+
+  it.effect("appends a task follow-up once without creating provider work", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const sink = yield* EventSink.EventSinkV2;
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const now = yield* DateTime.now;
+      const thread = makeThread(ThreadId.make("task-follow-up"), now);
+      const environmentId = EnvironmentId.make("follow-up-environment");
+      const createCommandId = CommandId.make("original-task-create");
+      const task = yield* decodeWeavraTask({
+        id: "11111111-1111-4111-8111-111111111111",
+        createCommandId,
+        environmentId,
+        projectId: thread.projectId,
+        threadId: thread.id,
+        target: { workspaceRoot: "/project", worktreePath: null },
+        checkout: {
+          canonicalCwd: "/project",
+          repositoryRoot: "/project",
+          headCommit: "a".repeat(40),
+          workspaceDigest: `sha256:${"a".repeat(64)}`,
+        },
+        phase: "analysis",
+        revision: 1,
+        context: null,
+        execution: null,
+        ownership: { generation: 1, state: "analysis" },
+        createdAt: DateTime.formatIso(now),
+        updatedAt: DateTime.formatIso(now),
+      });
+      yield* sink.write({ events: [threadCreatedEvent({ id: "follow-up-created", thread, now })] });
+      yield* sql`
+        INSERT INTO projection_projects
+          (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+        VALUES (${thread.projectId}, 'Follow-up test', '/project', '[]',
+                ${DateTime.formatIso(now)}, ${DateTime.formatIso(now)})
+      `;
+      const json = yield* encodeJson(task);
+      yield* sql`
+        INSERT INTO projection_weavra_tasks
+          (task_id, environment_id, project_id, thread_id, canonical_cwd, phase,
+           ownership_state, revision, generation, task_json)
+        VALUES (${task.id}, ${environmentId}, ${thread.projectId}, ${thread.id}, '/project',
+          'analysis', 'analysis', 1, 1, ${json})
+      `;
+      const input = {
+        task: { taskId: task.id, environmentId, projectId: thread.projectId, threadId: thread.id },
+        commandId: CommandId.make("follow-up"),
+        messageId: MessageId.make("follow-up-message"),
+        text: "Keep this in the transcript.",
+        expectedRevision: 1,
+      };
+      const followup = (request: typeof input) =>
+        appendTaskFollowup(request).pipe(
+          Effect.provide(
+            Layer.merge(
+              ThreadCommandExecutor.layer,
+              Layer.mock(WorkspaceExecutionOwnership)({ environmentId }),
+            ),
+          ),
+        );
+      const disabledAnalysis = yield* analyzeTask(input).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(WorkspaceExecutionOwnership)({ environmentId }),
+            Layer.mock(OrchestratorV2)({}),
+            Layer.mock(ProviderAdapterRegistryV2)({}),
+          ),
+        ),
+        Effect.provideService(HostProcess.Environment, {}),
+        Effect.flip,
+      );
+      assert.equal(disabledAnalysis.code, "RUNTIME_UNAVAILABLE");
+      const analyze = (request: typeof input, driver: "codex" | "opencode") =>
+        analyzeTask(request).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(WorkspaceExecutionOwnership)({
+                environmentId,
+                withTaskAnalysis: (taskId, expectedRevision, effect) =>
+                  effect.pipe(
+                    Effect.provideService(currentTaskAnalysis, {
+                      taskId,
+                      expectedRevision,
+                      generation: task.ownership.generation,
+                    }),
+                  ),
+              }),
+              Layer.mock(ProviderAdapterRegistryV2)({
+                get: () => Effect.succeed({ driver: ProviderDriverKind.make(driver) } as never),
+              }),
+              Layer.mock(OrchestratorV2)({
+                dispatch: (command) =>
+                  Effect.gen(function* () {
+                    assert.deepEqual(yield* currentTaskAnalysis, {
+                      taskId: task.id,
+                      expectedRevision: task.revision,
+                      generation: task.ownership.generation,
+                    });
+                    assert.include(command, {
+                      type: "message.dispatch",
+                      threadId: task.threadId,
+                      commandId: request.commandId,
+                      messageId: request.messageId,
+                      text: request.text,
+                      creationSource: "server",
+                    });
+                    assert.deepEqual(command.type === "message.dispatch" && command.dispatchMode, {
+                      type: "start_immediately",
+                    });
+                    return { sequence: 1, storedEvents: [] };
+                  }),
+              }),
+            ),
+          ),
+          Effect.provideService(HostProcess.Environment, { T3_WEAVRA_CONTROL: "1" }),
+        );
+      assert.deepEqual(yield* analyze(input, "codex"), task);
+      assert.equal(
+        (yield* analyze(input, "opencode").pipe(Effect.flip)).code,
+        "UNSUPPORTED_PROVIDER",
+      );
+      assert.equal(
+        (yield* analyze({ ...input, expectedRevision: 0 }, "codex").pipe(Effect.flip)).code,
+        "STALE_REVISION",
+      );
+      yield* followup(input);
+      yield* followup(input);
+      const conflict = yield* followup({ ...input, text: "Different text" }).pipe(Effect.flip);
+      assert.equal(conflict.code, "COMMAND_CONFLICT");
+      const duplicateMessage = yield* followup({
+        ...input,
+        commandId: CommandId.make("follow-up-other-command"),
+      }).pipe(Effect.flip);
+      assert.equal(duplicateMessage.code, "COMMAND_CONFLICT");
+      const staleRevision = yield* followup({
+        ...input,
+        commandId: CommandId.make("follow-up-stale-command"),
+        messageId: MessageId.make("follow-up-stale-message"),
+        expectedRevision: 0,
+      }).pipe(Effect.flip);
+      assert.equal(staleRevision.code, "STALE_REVISION");
+      const message = (yield* projection.getMessagesById(thread.id, [input.messageId])).get(
+        input.messageId,
+      );
+      assert.equal(message?.text, input.text);
+      assert.equal(message?.runId, null);
+      assert.equal(yield* projection.getNextTurnItemOrdinal(thread.id), 2);
+      assert.deepEqual(yield* outbox.listByCommandId(input.commandId), []);
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const occupiedMessageCommand = CommandId.make("analysis-with-occupied-message");
+      const occupiedMessage = yield* sink
+        .commitCommand({
+          commandId: occupiedMessageCommand,
+          threadId: thread.id,
+          commandType: "message.dispatch",
+          acceptedAt: now,
+          taskFingerprint: "analysis-message-conflict",
+          unusedTaskMessageId: input.messageId,
+          events: [],
+          effects: [],
+        })
+        .pipe(Effect.flip);
+      assert.include(occupiedMessage, { taskConflict: "message-id" });
+      assert.isTrue(Option.isNone(yield* receipts.getByCommandId(occupiedMessageCommand)));
+      yield* receipts.insertIfAbsent({
+        commandId: createCommandId,
+        threadId: task.threadId,
+        commandType: "thread.weavra-task.set",
+        acceptedAt: now,
+        resultSequence: 0,
+        taskFingerprint: "original-create",
+        status: "accepted",
+        error: null,
+      });
+      const replayCreate = Effect.fn("test.replayTaskCreate")(function* (
+        projectId: ProjectId,
+        commandId = createCommandId,
+        workspaceRoot = task.target.workspaceRoot,
+      ) {
+        return yield* createTask({
+          environmentId,
+          commandId,
+          projectId,
+          threadId: task.threadId,
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, {}),
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Layer.mock(ProjectStore.ProjectStoreV2)({}),
+              Layer.mock(ProviderRegistry)({}),
+              ThreadCommandExecutor.layer,
+              Layer.mock(RuntimeController)({}),
+              Layer.mock(WorkspaceExecutionOwnership)({
+                environmentId,
+                resolveTarget: () =>
+                  Effect.succeed({
+                    environmentId,
+                    projectId: task.projectId,
+                    threadId: task.threadId,
+                    target: { ...task.target, workspaceRoot },
+                    canonicalCwd: task.checkout.canonicalCwd,
+                    repositoryRoot: task.checkout.repositoryRoot,
+                  }),
+              }),
+            ),
+          ),
+        );
+      });
+      assert.deepEqual(yield* replayCreate(task.projectId), task);
+      const crossProject = yield* replayCreate(ProjectId.make("unrelated-project")).pipe(
+        Effect.flip,
+      );
+      assert.equal(crossProject.code, "COMMAND_CONFLICT");
+      const moved = yield* replayCreate(task.projectId, createCommandId, "/other-project").pipe(
+        Effect.flip,
+      );
+      assert.equal(moved.code, "TARGET_CHANGED");
+      const disabled = yield* replayCreate(task.projectId, CommandId.make("disabled-create")).pipe(
+        Effect.flip,
+      );
+      assert.equal(disabled.code, "RUNTIME_UNAVAILABLE");
+      assert.isTrue(
+        Option.isNone(yield* receipts.getByCommandId(CommandId.make("disabled-create"))),
+      );
+      let observations = 0;
+      const releasedRevisions: Array<number | undefined> = [];
+      const abort = (writerReturns: boolean) =>
+        abortUnconfirmedTask({
+          task: input.task,
+          expectedRevision: task.revision,
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ThreadCommandExecutor.layer,
+              Path.layer,
+              FileSystem.layerNoop({ exists: () => Effect.succeed(false) }),
+              Layer.mock(RuntimeController)({
+                observe: () =>
+                  Stream.fromEffect(
+                    Effect.sync(() => ({
+                      status: "CONNECTED" as const,
+                      capabilities: null,
+                      stale: false,
+                      observedAt: 1,
+                      errorCode: null,
+                      state: {
+                        ownerId: "owner-1",
+                        nextRequestId: "owner-1:2",
+                        projectRevision: 8,
+                        stateRevision: 1,
+                        ownedRunId: null,
+                        busy: false,
+                        cancelling: false,
+                        startFailure: null,
+                        preview: null,
+                        browserPreview: null,
+                        factPreview: null,
+                        projectFacts: { status: "available" as const, entries: [] },
+                        pendingApproval: null,
+                        snapshot: {
+                          status: {
+                            source: "durable-canonical-state" as const,
+                            ownerObserved: false,
+                            state: "available" as const,
+                            writerPresent: ++observations === 2 && writerReturns,
+                            run: null,
+                          },
+                          graph: null,
+                          graphAvailable: false,
+                          evidence: null,
+                          configuration: {
+                            source: "project-config-not-frozen-run-config" as const,
+                            status: "missing" as const,
+                          },
+                        },
+                      },
+                    })),
+                  ),
+              }),
+              Layer.mock(WorkspaceExecutionOwnership)({
+                environmentId,
+                resolveTarget: () =>
+                  Effect.succeed({
+                    environmentId,
+                    projectId: task.projectId,
+                    threadId: task.threadId,
+                    target: task.target,
+                    canonicalCwd: task.checkout.canonicalCwd,
+                    repositoryRoot: task.checkout.repositoryRoot,
+                  }),
+                closeAdmission: () =>
+                  Effect.succeed({
+                    ...task,
+                    revision: 2,
+                    phase: "handoff",
+                    ownership: { generation: 2, state: "draining" },
+                  }),
+                drain: () => Effect.undefined,
+                releaseAnalysis: (_id, revision) =>
+                  Effect.sync(() => {
+                    releasedRevisions.push(revision);
+                    return {
+                      ...task,
+                      revision: 3,
+                      phase: "finished" as const,
+                      ownership: { generation: 3, state: "released" as const },
+                    };
+                  }),
+              }),
+            ),
+          ),
+        );
+      const refused = yield* abort(true).pipe(Effect.flip);
+      assert.equal(refused.code, "CLEANUP_UNPROVEN");
+      assert.equal(observations, 2);
+      assert.deepEqual(releasedRevisions, []);
+      observations = 0;
+      const released = yield* abort(false);
+      assert.equal(released.ownership.state, "released");
+      assert.equal(observations, 2);
+      assert.deepEqual(releasedRevisions, [2]);
+      yield* sql`
+        UPDATE projection_projects SET deleted_at = ${DateTime.formatIso(now)}
+        WHERE project_id = ${thread.projectId}
+      `;
+      const deletedTargetCommand = CommandId.make("follow-up-deleted-project");
+      const deletedTarget = yield* followup({
+        ...input,
+        commandId: deletedTargetCommand,
+        messageId: MessageId.make("follow-up-deleted-project-message"),
+      }).pipe(Effect.flip);
+      assert.equal(deletedTarget.code, "STALE_REVISION");
+      assert.isTrue(Option.isNone(yield* receipts.getByCommandId(deletedTargetCommand)));
+      assert.equal(yield* projection.getNextTurnItemOrdinal(thread.id), 2);
+    }),
+  );
+
   it.effect("projects oversized tool bodies once before replay and live RPC retention", () =>
     Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
@@ -1595,10 +2599,32 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         },
       };
 
+      const stale = yield* eventSink
+        .commitCommand({
+          commandId,
+          threadId,
+          commandType: "foundation.effect-recovery",
+          taskFingerprint: "stale-task-fingerprint",
+          expectedTaskRevision: {
+            taskId: "missing-task",
+            environmentId: "foundation",
+            projectId: thread.projectId,
+            revision: 1,
+          },
+          acceptedAt: now,
+          events: [event],
+          effects: [effect],
+        })
+        .pipe(Effect.flip);
+      assert.equal(stale._tag, "EventSinkWriteError");
+      if (stale._tag === "EventSinkWriteError") assert.equal(stale.taskConflict, "stale-revision");
+      assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
+
       const first = yield* eventSink.commitCommand({
         commandId,
         threadId,
         commandType: "foundation.effect-recovery",
+        taskFingerprint: "original-task-fingerprint",
         acceptedAt: now,
         events: [event],
         effects: [effect],
@@ -1607,6 +2633,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         commandId,
         threadId,
         commandType: "foundation.effect-recovery",
+        taskFingerprint: "different-task-fingerprint",
         acceptedAt: now,
         events: [event],
         effects: [effect],
@@ -1614,6 +2641,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
 
       assert.isTrue(first.committed);
       assert.isFalse(retry.committed);
+      assert.equal(first.receipt.taskFingerprint, "original-task-fingerprint");
+      assert.equal(retry.receipt.taskFingerprint, first.receipt.taskFingerprint);
       assert.equal(retry.receipt.resultSequence, first.receipt.resultSequence);
       assert.lengthOf(retry.storedEvents, 1);
       assert.lengthOf(yield* outbox.listByCommandId(commandId), 1);
@@ -1673,23 +2702,168 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         checkpointId: null,
         contextHandoffId: null,
       };
-      yield* eventSink.write({
-        events: [
-          threadCreatedEvent({
-            id: "event:foundation-stale-provider-start:thread",
-            thread,
-            now,
-          }),
-          {
-            id: EventId.make("event:foundation-stale-provider-start:run"),
-            type: "run.created",
-            threadId,
-            runId,
-            providerInstanceId,
-            occurredAt: now,
-            payload: startingRun,
-          },
-        ],
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO weavra_ownership_changes (environment_id, canonical_cwd)
+        VALUES ('foundation-test', '/workspace')
+      `;
+      const analysis = {
+        taskId: WeavraTaskId.make("11111111-1111-4111-8111-111111111111"),
+        generation: 4,
+        expectedRevision: 3,
+      };
+      const task = yield* decodeWeavraTask({
+        id: analysis.taskId,
+        environmentId: EnvironmentId.make("foundation-test"),
+        projectId: thread.projectId,
+        threadId,
+        target: { workspaceRoot: "/workspace", worktreePath: null },
+        checkout: {
+          canonicalCwd: "/workspace",
+          repositoryRoot: "/workspace",
+          headCommit: "a".repeat(40),
+          workspaceDigest: `sha256:${"a".repeat(64)}`,
+        },
+        phase: "analysis",
+        revision: analysis.expectedRevision,
+        context: null,
+        execution: null,
+        ownership: { generation: analysis.generation, state: "analysis" },
+        createdAt: DateTime.formatIso(now),
+        updatedAt: DateTime.formatIso(now),
+      });
+      const taskJson = yield* encodeJson(task);
+      yield* sql`
+        INSERT INTO projection_projects
+          (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+        VALUES (${thread.projectId}, 'Analysis checkout', '/moved-workspace', '[]',
+                ${DateTime.formatIso(now)}, ${DateTime.formatIso(now)})
+      `;
+      yield* sql`
+        INSERT INTO projection_weavra_tasks
+          (task_id, environment_id, project_id, thread_id, canonical_cwd, phase,
+           ownership_state, revision, generation, task_json)
+        VALUES (${task.id}, ${task.environmentId}, ${task.projectId}, ${threadId}, '/workspace',
+                'analysis', 'analysis', ${task.revision}, ${task.ownership.generation}, ${taskJson})
+      `;
+      yield* sql`
+        INSERT INTO workspace_execution_ownership
+          (environment_id, canonical_cwd, generation, task_id, state)
+        VALUES (${task.environmentId}, '/workspace', ${analysis.generation}, ${task.id}, 'analysis')
+      `;
+      const writeRun = eventSink
+        .write({
+          events: [
+            threadCreatedEvent({
+              id: "event:foundation-stale-provider-start:thread",
+              thread,
+              now,
+            }),
+            {
+              id: EventId.make("event:foundation-stale-provider-start:run"),
+              type: "run.created",
+              threadId,
+              runId,
+              providerInstanceId,
+              occurredAt: now,
+              payload: startingRun,
+            },
+          ],
+        })
+        .pipe(Effect.provideService(QueuedOwnershipSequence, 0));
+      yield* writeRun.pipe(Effect.provideService(currentTaskAnalysis, analysis), Effect.flip);
+      assert.isNull(yield* projectionStore.getThreadShell(threadId));
+      yield* sql`
+        UPDATE projection_projects SET workspace_root = '/workspace'
+        WHERE project_id = ${thread.projectId}
+      `;
+      yield* writeRun.pipe(
+        Effect.provideService(currentTaskAnalysis, { ...analysis, expectedRevision: 2 }),
+        Effect.flip,
+      );
+      assert.deepEqual(
+        yield* sql`SELECT run_id FROM weavra_run_admission WHERE run_id = ${runId}`,
+        [],
+      );
+      yield* sql`
+        UPDATE workspace_execution_ownership
+        SET generation = ${analysis.generation + 1}
+        WHERE environment_id = ${task.environmentId} AND canonical_cwd = '/workspace'
+      `;
+      yield* writeRun.pipe(Effect.provideService(currentTaskAnalysis, analysis), Effect.flip);
+      assert.isNull(yield* projectionStore.getThreadShell(threadId));
+      assert.deepEqual(
+        yield* sql`SELECT run_id FROM orchestration_v2_projection_runs WHERE run_id = ${runId}`,
+        [],
+      );
+      assert.deepEqual(
+        yield* sql`SELECT run_id FROM weavra_analysis_admission WHERE run_id = ${runId}`,
+        [],
+      );
+      yield* sql`
+        UPDATE workspace_execution_ownership
+        SET generation = ${analysis.generation}
+        WHERE environment_id = ${task.environmentId} AND canonical_cwd = '/workspace'
+      `;
+      yield* writeRun.pipe(Effect.provideService(currentTaskAnalysis, analysis));
+      assert.deepEqual(
+        yield* sql`
+          SELECT task_id AS "taskId", generation, expected_revision AS "expectedRevision"
+          FROM weavra_analysis_admission WHERE run_id = ${runId}
+        `,
+        [analysis],
+      );
+
+      const continuationEffect = {
+        id: "effect:foundation-original-authority",
+        commandId: CommandId.make("command:foundation-original-authority"),
+        threadId,
+        request: { type: "provider-runtime.continue" as const, sourceRunId: runId },
+      };
+      yield* outbox.enqueue([continuationEffect]);
+      assert.equal(
+        Option.getOrThrow(yield* outbox.get(continuationEffect.id)).ownershipSequence,
+        0,
+      );
+      const missingAuthority = {
+        ...continuationEffect,
+        id: "effect:foundation-missing-authority",
+        request: {
+          type: "provider-runtime.continue" as const,
+          sourceRunId: RunId.make("run:foundation-missing-authority"),
+        },
+      };
+      yield* outbox.enqueue([missingAuthority]);
+      assert.equal(
+        Option.getOrThrow(yield* outbox.get(missingAuthority.id)).ownershipSequence,
+        0,
+        "a missing run fence must not inherit authority from a newer checkout generation",
+      );
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-runtime.continue"],
+        reason: "Fixture continuation inspected",
+      });
+
+      const rollbackEffect = {
+        id: "effect:foundation-rollback-authority",
+        commandId: CommandId.make("command:foundation-rollback-authority"),
+        threadId,
+        request: {
+          type: "provider-thread.rollback" as const,
+          providerThreadId: ProviderThreadId.make("provider-thread:foundation-rollback"),
+          checkpointId: CheckpointId.make("checkpoint:foundation-rollback"),
+          scopeId: CheckpointScopeId.make("scope:foundation-rollback"),
+        },
+      };
+      yield* outbox
+        .enqueue([rollbackEffect])
+        .pipe(Effect.provideService(QueuedOwnershipSequence, 0));
+      assert.equal(Option.getOrThrow(yield* outbox.get(rollbackEffect.id)).ownershipSequence, 0);
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-thread.rollback"],
+        reason: "Fixture rollback inspected",
       });
 
       const captureEffect = {

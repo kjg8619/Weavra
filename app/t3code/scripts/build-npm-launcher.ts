@@ -1,14 +1,10 @@
 #!/usr/bin/env node
 // GitHub archives avoid npm scanning delays; output <output-dir>/t3/ and publishable t3.tgz.
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
-import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -34,9 +30,9 @@ export class NpmLauncherCommandFailedError extends Schema.TaggedError<NpmLaunche
 export function npmLauncherPackageManifest(version: string, databaseMigration: number) {
   return {
     name: NPM_LAUNCHER_PACKAGE_NAME,
+    private: true,
     version,
-    description:
-      "T3 Code CLI. Downloads the self-contained executable for this platform from the GitHub Release.",
+    description: "Private test fixture for the Weavra server launcher.",
     license: serverPackageJson.license,
     repository: serverPackageJson.repository,
     bin: { t3: "./bin/t3.mjs" },
@@ -112,20 +108,15 @@ export const buildNpmLauncher = Effect.fn("buildNpmLauncher")(function* (input: 
   return { packageDir, tarball };
 }, Effect.scoped);
 
-const command = Command.make(
-  "build-npm-launcher",
-  {
-    version: Flag.String("version").pipe(
-      Flag.withDescription("Exact release version; the launcher downloads this version's archive."),
-    ),
-    outputDir: Flag.String("output-dir").pipe(Flag.withDefault("npm-packages")),
-  },
-  buildNpmLauncher,
-).pipe(Command.withDescription("Build the t3 npm launcher package."));
+class NpmLauncherPublicationUnavailable extends Schema.TaggedError<NpmLauncherPublicationUnavailable>()(
+  "NpmLauncherPublicationUnavailable",
+  {},
+) {
+  override get message() {
+    return "Weavra has no public npm launcher. Build the server from the source checkout.";
+  }
+}
 
 if (import.meta.main) {
-  Command.run(command, { version: "0.0.0" }).pipe(
-    Effect.provide(Layer.mergeAll(Logger.layer([Logger.consolePretty()]), NodeServices.layer)),
-    NodeRuntime.runMain,
-  );
+  NodeRuntime.runMain(Effect.fail(new NpmLauncherPublicationUnavailable()));
 }

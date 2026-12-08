@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Share the installer's runtime cache; pre-0.0.41 services re-enter here over IPC.
+// Private loopback fixture only; the Weavra product does not distribute this launcher.
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -16,7 +16,7 @@ const TERMINATE_GRACE_MS = 5_000;
 
 function t3Home() {
   const raw = (process.env.T3CODE_HOME || "").trim();
-  if (raw === "") return path.join(os.homedir(), ".t3");
+  if (raw === "") throw new Error("The local launcher fixture requires an explicit test home.");
   if (raw === "~") return os.homedir();
   if (raw.startsWith("~/") || raw.startsWith("~\\")) return path.join(os.homedir(), raw.slice(2));
   return path.resolve(raw);
@@ -28,7 +28,7 @@ async function get(url) {
   let response;
   for (let attempt = 1; ; attempt++) {
     try {
-      response = await fetch(url);
+      response = await fetch(url, { redirect: "manual" });
       if (attempt === 4 || !isTransient(response.status)) break;
       await response.body?.cancel();
     } catch (error) {
@@ -77,9 +77,7 @@ async function download(url, file) {
 
 async function install(dir, key) {
   const archive = `t3-${version}-${key}.${process.platform === "win32" ? "zip" : "tar.gz"}`;
-  const base = (
-    process.env.T3CODE_RELEASE_BASE_URL || "https://github.com/pingdotgg/t3code/releases/download"
-  ).replace(/\/+$/, "");
+  const base = localFixtureReleaseBase();
   const sums = await (await get(`${base}/v${version}/SHA256SUMS`)).text();
   const expected = /^([0-9a-f]{64})\s+\*?(.+)$/im;
   const line = sums
@@ -175,11 +173,12 @@ function publish(staging, dir) {
 }
 
 async function main() {
+  // Never resolve an inherited release or execute an inherited runtime from its cache.
+  localFixtureReleaseBase();
   const key = `${process.platform}-${process.arch}`;
   if (!SUPPORTED.includes(key)) {
     throw new Error(
-      `no T3 Code CLI build is available for ${key} (supported: ${SUPPORTED.join(", ")}).\n` +
-        "The desktop app is at https://github.com/pingdotgg/t3code/releases",
+      `no local CLI fixture is available for ${key} (supported: ${SUPPORTED.join(", ")}).`,
     );
   }
   const dir = path.join(t3Home(), "runtime", "versions", version);
@@ -250,6 +249,15 @@ function executableError(key, detail) {
 function fail(error) {
   process.stderr.write(`t3: ${error.message}\n`);
   process.exit(1);
+}
+
+function localFixtureReleaseBase() {
+  const value = process.env.T3CODE_RELEASE_BASE_URL;
+  const url = value ? URL.parse(value) : null;
+  if (url?.protocol === "http:" && url.hostname === "127.0.0.1") {
+    return url.href.replace(/\/+$/, "");
+  }
+  throw new Error("Weavra has no hosted CLI launcher. Build from the source checkout.");
 }
 
 await main().catch(fail);

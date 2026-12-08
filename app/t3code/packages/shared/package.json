@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./product": "./src/product.ts",
+    "./sha256": "./src/sha256.ts",
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
       "import": "./src/formatBytes.ts"

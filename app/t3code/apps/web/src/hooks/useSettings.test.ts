@@ -34,6 +34,7 @@ afterEach(() => {
 });
 
 describe("client settings hydration", () => {
+  const webDefaults = { ...DEFAULT_CLIENT_SETTINGS, language: "ko" };
   const savedSettings = {
     ...DEFAULT_CLIENT_SETTINGS,
     timestampFormat: "12-hour" as const,
@@ -41,6 +42,18 @@ describe("client settings hydration", () => {
   };
   const onboardingCompletedAt = "2026-09-05T12:00:00.000Z";
   const complete = (current: ClientSettings) => ({ ...current, onboardingCompletedAt });
+
+  it.each([
+    { stored: null, expected: "ko" },
+    { stored: { ...DEFAULT_CLIENT_SETTINGS, language: "en" }, expected: "en" },
+    { stored: { ...DEFAULT_CLIENT_SETTINGS, language: "system" }, expected: "system" },
+  ])("hydrates UI language to $expected", async ({ stored, expected }) => {
+    persistenceMocks.getClientSettings.mockResolvedValueOnce(stored);
+
+    await ensureClientSettingsHydrated();
+
+    expect(getClientSettings().language).toBe(expected);
+  });
 
   it("waits for saved model preferences before applying the first server edit", async () => {
     const provider = ProviderInstanceId.make("codex_work");
@@ -54,7 +67,7 @@ describe("client settings hydration", () => {
       setModelFavorites: [{ provider, model: "new", favorite: true }],
       setModelsHidden: [{ provider, model: "new", hidden: true }],
     });
-    expect(getClientSettings()).toBe(DEFAULT_CLIENT_SETTINGS);
+    expect(getClientSettings()).toEqual(webDefaults);
     finishRead({
       ...savedSettings,
       providerModelPreferences: {
@@ -78,7 +91,7 @@ describe("client settings hydration", () => {
 
     await expect(persistClientSettingsUpdate(complete)).rejects.toBe(failure);
     expect(persistenceMocks.setClientSettings).not.toHaveBeenCalled();
-    expect(getClientSettings()).toBe(DEFAULT_CLIENT_SETTINGS);
+    expect(getClientSettings()).toEqual(webDefaults);
 
     const completedSettings = { ...savedSettings, onboardingCompletedAt };
     await expect(persistClientSettingsUpdate(complete)).resolves.toEqual(completedSettings);
@@ -102,7 +115,7 @@ describe("client settings hydration", () => {
 
     const hydration = ensureClientSettingsHydrated();
     persistClientSettingsPatch({ wordWrap: false });
-    expect(getClientSettings()).toBe(DEFAULT_CLIENT_SETTINGS);
+    expect(getClientSettings()).toEqual(webDefaults);
     expect(persistenceMocks.setClientSettings).not.toHaveBeenCalled();
 
     finishRead(savedSettings);

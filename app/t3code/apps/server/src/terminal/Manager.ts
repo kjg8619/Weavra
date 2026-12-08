@@ -5,6 +5,10 @@ import * as NodeChildProcess from "node:child_process";
 
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import {
+  QueuedOwnershipSequence,
+  WorkspaceExecutionOwnership,
+} from "../workspace/WorkspaceExecutionOwnership.ts";
+import {
   DEFAULT_TERMINAL_ID,
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
   retainTerminalSnapshotHistory,
@@ -43,6 +47,7 @@ import {
   ClaudeSettings,
   CodexSettings,
   ProviderInstanceId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { makeKeyedCoalescingWorker } from "@t3tools/shared/KeyedCoalescingWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -1968,6 +1973,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const ownership = Option.getOrUndefined(yield* Effect.serviceOption(WorkspaceExecutionOwnership));
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
 
@@ -3246,7 +3252,37 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
                 }
               }
             }
-            const spawnResult = yield* trySpawn(shellCandidates, terminalEnv, session);
+            const spawn = trySpawn(shellCandidates, terminalEnv, session);
+            const spawnResult = yield* ownership === undefined
+              ? spawn
+              : Effect.gen(function* () {
+                  const ownershipSequence = yield* QueuedOwnershipSequence;
+                  const token = yield* ownership
+                    .acquireIndependent({
+                      cwd: session.cwd,
+                      kind: "terminal",
+                      threadId: ThreadId.make(session.threadId),
+                      additionalPaths: session.worktreePath ? [session.worktreePath] : [],
+                      ...(ownershipSequence === undefined ? {} : { ownershipSequence }),
+                    })
+                    .pipe(
+                      Effect.mapError(
+                        (cause) => new TerminalCwdStatError({ cwd: session.cwd, cause }),
+                      ),
+                    );
+                  const result = yield* spawn.pipe(Effect.onError(() => ownership.release(token)));
+                  // Closing the UI or requesting a signal does not prove the PTY has exited.
+                  let unsubscribe: (() => void) | undefined;
+                  let exited = false;
+                  unsubscribe = result.process.onExit(() => {
+                    if (exited) return;
+                    exited = true;
+                    unsubscribe?.();
+                    runFork(ownership.release(token));
+                  });
+                  if (exited) unsubscribe();
+                  return result;
+                });
             ptyProcess = spawnResult.process;
             startedShell = spawnResult.shellLabel;
 
@@ -3777,16 +3813,32 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       ),
     );
 
+  const withTerminalAdmission = <A, E, R>(
+    cwd: string | undefined,
+    effect: Effect.Effect<A, E, R>,
+  ) =>
+    ownership === undefined || cwd === undefined
+      ? effect
+      : ownership.captureOwnershipSequence().pipe(
+          Effect.mapError((cause) => new TerminalCwdStatError({ cwd, cause })),
+          Effect.flatMap((sequence) =>
+            effect.pipe(Effect.provideService(QueuedOwnershipSequence, sequence)),
+          ),
+        );
+
   const open: TerminalManager["Service"]["open"] = (input, options) =>
-    withThreadLock(
-      input.threadId,
-      resolveLaunchInputEnvironment(input).pipe(
-        Effect.flatMap(openLocked),
-        options?.closeOnInterrupt
-          ? Effect.onInterrupt(() =>
-              closeSession(input.threadId, input.terminalId, false).pipe(Effect.ignore),
-            )
-          : (effect) => effect,
+    withTerminalAdmission(
+      input.cwd,
+      withThreadLock(
+        input.threadId,
+        resolveLaunchInputEnvironment(input).pipe(
+          Effect.flatMap(openLocked),
+          options?.closeOnInterrupt
+            ? Effect.onInterrupt(() =>
+                closeSession(input.threadId, input.terminalId, false).pipe(Effect.ignore),
+              )
+            : (effect) => effect,
+        ),
       ),
     );
 
@@ -3996,16 +4048,19 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       );
       return openOrAttachForStream(input);
     });
-    return streamSession(
-      input,
-      initial,
-      listener,
-      registerCleanup &&
-        ((stop) =>
-          registerCleanup(() => {
-            stop();
-            detach();
-          })),
+    return withTerminalAdmission(
+      input.cwd,
+      streamSession(
+        input,
+        initial,
+        listener,
+        registerCleanup &&
+          ((stop) =>
+            registerCleanup(() => {
+              stop();
+              detach();
+            })),
+      ),
     ).pipe(
       Effect.map((stop) => () => {
         stop();

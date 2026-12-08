@@ -23,7 +23,7 @@ import type {
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
-import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
+import { resolveGitWorktreePath } from "@t3tools/shared/devHome";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -1244,8 +1244,13 @@ const make = Effect.gen(function* () {
     const roots: Array<string> = [];
     // A git worktree's dev home is seeded from real data, so its threads and any
     // copied settings can point at the developer's real worktrees.
+    const worktreeRoot = yield* resolveGitWorktreePath(config.baseDir);
+    const configuredHome = path.resolve(config.baseDir);
+    // Explicit legacy homes can still contain copied settings; never clean external worktrees from either layout.
     const isWorktreeDevHome =
-      (yield* resolveWorktreeT3Home(config.baseDir)) === path.resolve(config.baseDir);
+      worktreeRoot !== undefined &&
+      (configuredHome === path.join(worktreeRoot, ".weavra", "app") ||
+        configuredHome === path.join(worktreeRoot, ".t3"));
     for (const directory of isWorktreeDevHome
       ? [config.worktreesDir]
       : managedWorktreesDirectories(

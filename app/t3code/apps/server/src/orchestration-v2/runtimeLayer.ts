@@ -70,6 +70,9 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import * as WorkspaceOwnership from "../workspace/WorkspaceExecutionOwnership.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ProcessRunner from "../processRunner.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -88,9 +91,8 @@ const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(
   Layer.provide(layerEventInfrastructure),
 );
-const layerCommandReceiptStoreProvided = CommandReceiptStore.layerFromApplicationReceipts.pipe(
-  Layer.provide(layerEventInfrastructure),
-);
+export const layerCommandReceiptStoreProvided =
+  CommandReceiptStore.layerFromApplicationReceipts.pipe(Layer.provide(layerEventInfrastructure));
 
 const layerStores = Layer.mergeAll(
   layerEventInfrastructure,
@@ -100,6 +102,10 @@ const layerStores = Layer.mergeAll(
   layerCommandReceiptStoreProvided,
   EffectOutbox.layer,
   TurnItemPositionStore.layer,
+);
+
+export const layerWorkspaceOwnership = WorkspaceOwnership.layer.pipe(
+  Layer.provide(Layer.mergeAll(layerStores, ProcessRunner.layer, ServerEnvironment.layerIdentity)),
 );
 
 // The server provides this same layer to thread subscriptions; memoized, they share one registry.
@@ -201,6 +207,7 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
       layerThreadWorktreeRestore,
     ),
   ),
+  Layer.provide(layerWorkspaceOwnership),
 );
 
 const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
@@ -219,6 +226,7 @@ const layerRuntimeRequestServiceProvided = RuntimeRequestService.layer.pipe(
 const layerCheckpointRollbackServiceProvided = CheckpointRollbackService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      layerWorkspaceOwnership,
       ProjectStore.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
@@ -266,6 +274,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerProviderSwitchServiceProvided,
       layerRunExecutionServiceProvided,
       ThreadForkService.layer,
+      layerWorkspaceOwnership,
     ),
   ),
 );

@@ -2,11 +2,11 @@ import * as Option from "effect/Option";
 
 export type JoinPath = (first: string, ...segments: string[]) => string;
 
-function normalizeConfiguredBaseDir(t3Home: Option.Option<string>): Option.Option<string> {
-  if (Option.isNone(t3Home)) {
+function normalizeConfiguredBaseDir(value: Option.Option<string>): Option.Option<string> {
+  if (Option.isNone(value)) {
     return Option.none();
   }
-  const trimmed = t3Home.value.trim();
+  const trimmed = value.value.trim();
   return trimmed.length > 0 ? Option.some(trimmed) : Option.none();
 }
 
@@ -14,9 +14,15 @@ export function resolveDesktopBaseDir(input: {
   readonly homeDirectory: string;
   readonly joinPath: JoinPath;
   readonly t3Home: Option.Option<string>;
+  readonly weavraHome: Option.Option<string>;
 }): string {
   return Option.getOrElse(normalizeConfiguredBaseDir(input.t3Home), () =>
-    input.joinPath(input.homeDirectory, ".t3"),
+    input.joinPath(
+      Option.getOrElse(normalizeConfiguredBaseDir(input.weavraHome), () =>
+        input.joinPath(input.homeDirectory, ".weavra"),
+      ),
+      "app",
+    ),
   );
 }
 

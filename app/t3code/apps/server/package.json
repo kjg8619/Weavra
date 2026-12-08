@@ -1,20 +1,22 @@
 {
   "name": "t3",
   "version": "0.1.13",
+  "private": true,
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/pingdotgg/t3code",
-    "directory": "apps/server"
+    "url": "https://github.com/kjg8619/Weavra",
+    "directory": "app/t3code/apps/server"
   },
   "bin": {
-    "t3": "./dist/bin.mjs"
+    "weavra-server": "./dist/bin.mjs"
   },
   "files": [
     "dist"
   ],
   "type": "module",
   "scripts": {
+    "prepublishOnly": "node scripts/cli.ts publish",
     "dev": "node scripts/dev.ts",
     "dev:built": "vp run dev",
     "build:bundle": "vp pack",

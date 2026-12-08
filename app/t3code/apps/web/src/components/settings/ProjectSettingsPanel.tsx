@@ -55,6 +55,8 @@ import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
 import { ProjectWorktreeLayoutSettings } from "./ProjectWorktreeLayoutSettings";
+import { WeavraRunObservation } from "./WeavraRunObservation";
+import { WeavraFitness } from "./WeavraFitness";
 import {
   defaultProjectIcon,
   hasDefaultProjectIcon,
@@ -694,6 +696,20 @@ function ProjectDetail({
         <ProjectRepositoriesSettings members={group.memberProjects} />
         <ProjectWorktreeLayoutSettings members={group.memberProjects} />
         {checkoutChoices}
+        {group.memberProjects.length === 1 ? (
+          <>
+            <WeavraRunObservation
+              environmentId={filePickerProject.environmentId}
+              projectId={filePickerProject.id}
+              workspaceRoot={filePickerProject.workspaceRoot}
+            />
+            <WeavraFitness
+              key={JSON.stringify([filePickerProject.environmentId, filePickerProject.id])}
+              environmentId={filePickerProject.environmentId}
+              projectId={filePickerProject.id}
+            />
+          </>
+        ) : null}
         <SettingsSection title={gt`Danger`}>
           <SettingsRow
             title={

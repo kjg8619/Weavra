@@ -8,6 +8,7 @@ import {
   TERMINAL_BRACKETED_PASTE_START,
   TERMINAL_BRACKETED_PASTE_END,
   type TerminalWriteInput,
+  EnvironmentId,
   ProjectId,
   ThreadId,
   TerminalCwdNotFoundError,
@@ -50,6 +51,7 @@ import { expect, vi } from "vite-plus/test";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { WorkspaceExecutionOwnership } from "../workspace/WorkspaceExecutionOwnership.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -531,6 +533,35 @@ it.layer(
   ),
   { excludeTestServices: true },
 )("TerminalManager", (it) => {
+  it.effect("retains checkout ownership after closing a terminal until its PTY exits", () =>
+    Effect.gen(function* () {
+      const released = yield* Deferred.make<void>();
+      const { manager, ptyAdapter, baseDir } = yield* createManager().pipe(
+        Effect.provide(
+          Layer.mock(WorkspaceExecutionOwnership)({
+            environmentId: EnvironmentId.make("terminal-test"),
+            captureOwnershipSequence: () => Effect.succeed(7),
+            acquireIndependent: (input) =>
+              Effect.sync(() => {
+                assert.equal(input.ownershipSequence, 7);
+                return { id: Symbol("test-pty"), cwd: input.cwd, generation: 0 };
+              }),
+            release: () => Deferred.succeed(released, undefined).pipe(Effect.asVoid),
+          }),
+        ),
+      );
+      const target = { threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID };
+      const opened = yield* manager.open({ ...target, cwd: baseDir });
+      assert.equal(opened.status, "running");
+      const process = ptyAdapter.processes[0];
+      if (!process) throw new Error("Expected a spawned PTY.");
+      yield* manager.close(target);
+      assert.isFalse(yield* Deferred.isDone(released));
+      process.emitExit({ exitCode: 0, signal: null });
+      yield* Deferred.await(released).pipe(Effect.timeout("2 seconds"));
+    }),
+  );
+
   it.effect.each([
     { method: "open", location: "managed" },
     { method: "attach", location: "managed" },

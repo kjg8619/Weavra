@@ -20,6 +20,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  WeavraTaskId,
   ProjectId,
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
@@ -46,6 +47,7 @@ import {
   withCheckpointRestoreReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
+import { currentTaskAnalysis } from "../workspace/WorkspaceExecutionOwnership.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import {
   layerThreadWorktreeRestore,
@@ -2185,6 +2187,67 @@ effectIt.effect.each([
       },
     );
     expect(source).toBe(input.source);
+  }),
+);
+
+effectIt.effect("starts controlled analysis with plan mode and a read-only Codex sandbox", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Review the current checkout.",
+      sideChat: { contextRun: "delivered" },
+    });
+    yield* harness.start.pipe(
+      Effect.provideService(currentTaskAnalysis, {
+        taskId: WeavraTaskId.make("11111111-1111-4111-8111-111111111111"),
+        generation: 1,
+        expectedRevision: 1,
+      }),
+    );
+    expect(harness.startTurn.mock.calls[0]?.[0].runtimePolicy).toMatchObject({
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "readOnly" },
+    });
+    expect(harness.createWorktree).not.toHaveBeenCalled();
+  }),
+);
+
+effectIt.effect(
+  "rejects a native prompt command before opening a controlled analysis session",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({ text: "/compact" });
+      yield* harness.start.pipe(
+        Effect.provideService(currentTaskAnalysis, {
+          taskId: WeavraTaskId.make("11111111-1111-4111-8111-111111111111"),
+          generation: 1,
+          expectedRevision: 1,
+        }),
+      );
+      expect(harness.settledRuns).toEqual(["failed"]);
+      expect(harness.tryHandlePromptCommand).not.toHaveBeenCalled();
+      expect(harness.open).not.toHaveBeenCalled();
+    }),
+);
+
+effectIt.effect("refuses controlled analysis before opening a non-Codex provider", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Review the current checkout.",
+      nativeGoals: true,
+      goalDriver: "opencode",
+    });
+    yield* harness.start.pipe(
+      Effect.provideService(currentTaskAnalysis, {
+        taskId: WeavraTaskId.make("11111111-1111-4111-8111-111111111111"),
+        generation: 1,
+        expectedRevision: 1,
+      }),
+    );
+    expect(harness.settledRuns).toEqual(["failed"]);
+    expect(harness.open).not.toHaveBeenCalled();
+    expect(harness.startTurn).not.toHaveBeenCalled();
   }),
 );
 

@@ -13,12 +13,7 @@ import * as BootService from "../cloud/bootService.ts";
 import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import type * as ServerConfig from "../config.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
-import {
-  buildTriageContext,
-  buildTriageSeedPrompt,
-  type TriageEntry,
-  type TriageSourceClone,
-} from "./triagePrompt.ts";
+import { buildTriageContext, buildTriageSeedPrompt, type TriageEntry } from "./triagePrompt.ts";
 
 export const describeServerProcess = Effect.fn("triage.describeServerProcess")(function* (
   serverRuntimeStatePath: string,
@@ -37,9 +32,8 @@ export const describeServerProcess = Effect.fn("triage.describeServerProcess")(f
   return `running (pid ${String(state.value.pid)}, ${state.value.origin}, ${version})`;
 });
 
-/** The source cache the playbook clones into, one subdirectory per commit. */
-export const triageSourceCacheDir = (baseDir: string, path: Path.Path) =>
-  path.join(baseDir, "source");
+/** Local source inspection path; triage does not populate it. */
+const triageSourceCacheDir = (baseDir: string, path: Path.Path) => path.join(baseDir, "source");
 
 /**
  * Writes `context.md` and the playbook prompt into a fresh `<stateDir>/triage/<time>`
@@ -50,7 +44,6 @@ export const writeTriageSession = Effect.fn("triage.writeTriageSession")(functio
   readonly paths: ServerConfig.ServerDerivedPaths;
   readonly entry: TriageEntry;
   readonly server: string;
-  readonly sourceClone?: TriageSourceClone | undefined;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -73,7 +66,6 @@ export const writeTriageSession = Effect.fn("triage.writeTriageSession")(functio
       os: `${yield* HostProcess.Platform} ${yield* HostProcess.Architecture} (${NodeOS.release()})`,
       nodeVersion: process.version,
       server: input.server,
-      sourceClone: input.sourceClone,
       paths: {
         stateDir: paths.stateDir,
         dbPath: paths.dbPath,

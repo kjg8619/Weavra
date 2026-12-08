@@ -2,21 +2,39 @@ import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
+  WeavraTaskId,
+  type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
+import { stableStringify } from "@t3tools/shared/relaySigning";
+import { sha256Hex } from "@t3tools/shared/sha256";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  currentTaskAnalysis,
+  WorkspaceExecutionOwnership,
+} from "../workspace/WorkspaceExecutionOwnership.ts";
+import { analyzeTask } from "../weavra/TaskAnalyze.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -37,12 +55,178 @@ const adapter = {
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerTest = Layer.mergeAll(
   layerDatabase,
+  CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase)),
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
+  ProviderAdapterRegistry.layerFromAdapters([adapter]),
   ProviderReplayHarness.layerWithRegistry(
     { name: "receipt-race" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   ),
+);
+
+it.effect("does not treat a task follow-up receipt as a generic command replay", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const commandId = CommandId.make("command:task-followup");
+    const threadId = ThreadId.make("thread:task-followup");
+    assert.isTrue(
+      yield* receipts.insertIfAbsent({
+        commandId,
+        threadId,
+        commandType: "weavra.taskFollowup",
+        taskFingerprint: "sha256:followup-fingerprint",
+        acceptedAt: yield* DateTime.now,
+        resultSequence: 0,
+        status: "accepted",
+        error: null,
+      }),
+    );
+    const error = yield* orchestrator
+      .dispatch({ type: "thread.guest-share.close", commandId, threadId })
+      .pipe(Effect.flip);
+    assert.equal(error._tag, "OrchestratorCommandIdConflictError");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("persists controlled analysis and requires exact replay authority", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const projectId = ProjectId.make("project:analysis-replay");
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const command = {
+      type: "message.dispatch",
+      commandId: CommandId.make("command:analysis-replay"),
+      threadId: ThreadId.make("thread:analysis-replay"),
+      messageId: MessageId.make("message:analysis-replay"),
+      text: "Review this checkout",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "server",
+      modelSelection,
+    } satisfies OrchestrationV2ServerCommand;
+    const analysis = {
+      taskId: WeavraTaskId.make("11111111-1111-4111-8111-111111111111"),
+      generation: 1,
+      expectedRevision: 2,
+    };
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("command:create-analysis-replay-thread"),
+      threadId: command.threadId,
+      projectId,
+      title: "Analysis replay",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const taskFingerprint = `sha256:${sha256Hex(
+      stableStringify({ domain: "weavra.analysis-dispatch.v1", analysis, command }),
+    )}`;
+    yield* sql`
+      INSERT INTO projection_projects
+        (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+      VALUES (${projectId}, 'Analysis', '/analysis-fixture', '[]', ${now}, ${now})
+    `;
+    const taskJson = JSON.stringify({
+      id: analysis.taskId,
+      environmentId: "analysis-fixture",
+      projectId,
+      threadId: command.threadId,
+      target: { workspaceRoot: "/analysis-fixture", worktreePath: null },
+      checkout: {
+        canonicalCwd: "/analysis-fixture",
+        repositoryRoot: "/analysis-fixture",
+        headCommit: "a".repeat(40),
+        workspaceDigest: `sha256:${"b".repeat(64)}`,
+      },
+      phase: "analysis",
+      revision: analysis.expectedRevision,
+      ownership: { state: "analysis", generation: analysis.generation },
+      context: null,
+      execution: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    yield* sql`
+      INSERT INTO projection_weavra_tasks
+        (task_id, environment_id, project_id, thread_id, canonical_cwd, phase,
+         ownership_state, revision, generation, task_json)
+      VALUES (${analysis.taskId}, 'analysis-fixture', ${projectId}, ${command.threadId},
+              '/analysis-fixture', 'analysis', 'analysis',
+              ${analysis.expectedRevision}, ${analysis.generation}, ${taskJson})
+    `;
+    yield* sql`
+      INSERT INTO workspace_execution_ownership
+        (environment_id, canonical_cwd, generation, task_id, state)
+      VALUES ('analysis-fixture', '/analysis-fixture', ${analysis.generation},
+              ${analysis.taskId}, 'analysis')
+    `;
+    const environmentId = EnvironmentId.make("analysis-fixture");
+    const requestAnalysis = analyzeTask({
+      task: { environmentId, projectId, threadId: command.threadId, taskId: analysis.taskId },
+      expectedRevision: analysis.expectedRevision,
+      commandId: command.commandId,
+      messageId: command.messageId,
+      text: command.text,
+    }).pipe(
+      Effect.provide(
+        Layer.mock(WorkspaceExecutionOwnership)({
+          environmentId,
+          withTaskAnalysis: (taskId, expectedRevision, effect) =>
+            effect.pipe(
+              Effect.provideService(currentTaskAnalysis, {
+                taskId,
+                expectedRevision,
+                generation: analysis.generation,
+              }),
+            ),
+        }),
+      ),
+      Effect.provideService(HostProcess.Environment, { T3_WEAVRA_CONTROL: "1" }),
+    );
+    const admitted = yield* requestAnalysis;
+    assert.equal(admitted.id, analysis.taskId);
+    const [{ runId } = { runId: undefined }] = yield* sql<{ runId: RunId }>`
+      SELECT run_id AS "runId" FROM weavra_analysis_admission WHERE task_id = ${analysis.taskId}
+    `;
+    assert.isDefined(runId);
+    assert.deepEqual(
+      yield* sql`
+        SELECT task_id AS "taskId", generation, expected_revision AS "expectedRevision"
+        FROM weavra_analysis_admission WHERE run_id = ${runId ?? null}
+      `,
+      [analysis],
+    );
+    const receipt = Option.getOrThrow(yield* receipts.getByCommandId(command.commandId));
+    assert.equal(receipt.taskFingerprint, taskFingerprint);
+    const effects = yield* outbox.listByCommandId(command.commandId);
+    const starts = effects.filter((effect) => effect.request.type === "provider-turn.start");
+    assert.lengthOf(starts, 1);
+    assert.include(starts[0]?.request, { runId });
+    assert.deepEqual(yield* requestAnalysis, admitted);
+    assert.deepEqual(yield* outbox.listByCommandId(command.commandId), effects);
+    for (const request of [
+      orchestrator.dispatch(command),
+      orchestrator
+        .dispatch({ ...command, text: "Changed prompt" })
+        .pipe(Effect.provideService(currentTaskAnalysis, analysis)),
+      orchestrator
+        .dispatch(command)
+        .pipe(Effect.provideService(currentTaskAnalysis, { ...analysis, generation: 2 })),
+    ]) {
+      assert.equal((yield* request.pipe(Effect.flip))._tag, "OrchestratorCommandIdConflictError");
+    }
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("a command id reused concurrently for two threads succeeds for only one", () =>

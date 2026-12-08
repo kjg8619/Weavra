@@ -13,6 +13,15 @@ import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequ
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
+import * as WeavraObserver from "./weavra/RuntimeObserver.ts";
+import { BridgeFailure } from "./weavra/BridgeTransport.ts";
+import * as WeavraControlRpc from "./weavra/ControlRpc.ts";
+import { listWeavraTasks } from "./weavra/TaskPersistence.ts";
+import {
+  WeavraTaskRpcError,
+  type WeavraTaskId,
+  type WeavraTaskScopeInput,
+} from "@t3tools/contracts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -1568,6 +1577,11 @@ export const layerWsRpc = (
       >();
       const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
       const projectStore = yield* ProjectStore.ProjectStoreV2;
+      const weavra = yield* WeavraObserver.RuntimeObserver;
+      const weavraControl = Option.getOrElse(
+        yield* Effect.serviceOption(WeavraControlRpc.ControlRpc),
+        () => WeavraControlRpc.unavailable,
+      );
       const projectService = yield* ProjectService.ProjectService;
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
       const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
@@ -1697,6 +1711,32 @@ export const layerWsRpc = (
         yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+      const readWeavraTasks = Effect.fn("WeavraTask.readScope")(
+        function* (input: WeavraTaskScopeInput, taskId?: WeavraTaskId) {
+          if (input.environmentId !== (yield* serverEnvironment.getEnvironmentId)) {
+            return yield* new WeavraTaskRpcError({ code: "TARGET_CHANGED" });
+          }
+          const thread = yield* threadManagement.getThreadShell(input.threadId);
+          if (thread === null || thread.projectId !== input.projectId) {
+            return yield* new WeavraTaskRpcError({ code: "TARGET_CHANGED" });
+          }
+          const project = yield* projectStore.getShell(input.projectId);
+          if (Option.isNone(project)) {
+            return yield* new WeavraTaskRpcError({ code: "TARGET_CHANGED" });
+          }
+          return yield* listWeavraTasks(input, taskId).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+          );
+        },
+        (effect) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              cause._tag === "WeavraTaskRpcError"
+                ? cause
+                : new WeavraTaskRpcError({ code: "INTERNAL_ERROR" }),
+            ),
+          ),
+      );
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
@@ -4046,6 +4086,86 @@ export const layerWsRpc = (
               );
             }),
           ),
+        [WS_METHODS.weavraObserve]: ({ projectId, task: scope }) => {
+          if (scope === undefined) return weavra.observe(projectId);
+          const resolve = Effect.gen(function* () {
+            if (scope.projectId !== projectId)
+              return yield* new BridgeFailure({ code: "PROJECT_CHANGED" });
+            const [task] = yield* readWeavraTasks(scope, scope.taskId);
+            const thread = yield* threadManagement.getThreadShell(scope.threadId);
+            const project = yield* projectStore.getShell(projectId);
+            if (
+              !task ||
+              !thread ||
+              thread.projectId !== projectId ||
+              Option.isNone(project) ||
+              project.value.workspaceRoot !== task.target.workspaceRoot ||
+              (thread.worktreePath ?? null) !== task.target.worktreePath
+            )
+              return yield* new BridgeFailure({ code: "PROJECT_CHANGED" });
+            const fs = Context.get(intakeContext, FileSystem.FileSystem);
+            const cwd = yield* fs.realPath(task.target.worktreePath ?? task.target.workspaceRoot);
+            if (cwd !== task.checkout.canonicalCwd)
+              return yield* new BridgeFailure({ code: "PROJECT_CHANGED" });
+            return cwd;
+          }).pipe(Effect.mapError(() => new BridgeFailure({ code: "PROJECT_CHANGED" })));
+          return weavra.observe(projectId, { key: JSON.stringify(scope), resolve });
+        },
+        [WS_METHODS.weavraControlObserve]: (input) => weavraControl.observe(input),
+        [WS_METHODS.weavraControl]: (input) => weavraControl.command(input),
+        [WS_METHODS.weavraProjectSetup]: (input) => weavraControl.setup(input),
+        [WS_METHODS.weavraTaskFollowup]: (input) => weavraControl.followup(input),
+        [WS_METHODS.weavraTaskCreate]: (input) => weavraControl.createTask(input),
+        [WS_METHODS.weavraTaskAbort]: (input) => weavraControl.abortTask(input),
+        [WS_METHODS.weavraTaskAnalyze]: (input) => weavraControl.analyzeTask(input),
+        [WS_METHODS.weavraTaskPrepare]: (input) => weavraControl.prepareTask(input),
+        [WS_METHODS.weavraTaskReconcile]: (input) => weavraControl.reconcileTask(input),
+        [WS_METHODS.weavraTaskConfirm]: (input) => weavraControl.confirmTask(input),
+        [WS_METHODS.weavraTaskRecover]: (input) => weavraControl.recoverTask(input),
+        [WS_METHODS.weavraTaskReprepare]: (input) => weavraControl.reprepareTask(input),
+        [WS_METHODS.weavraTaskCommitDirtyBaseline]: (input) =>
+          weavraControl.commitTaskDirtyBaseline(input),
+        [WS_METHODS.weavraTaskCancel]: (input) => weavraControl.controlTaskRun(input),
+        [WS_METHODS.weavraTaskResolveApproval]: (input) => weavraControl.controlTaskRun(input),
+        [WS_METHODS.weavraTaskReadApproval]: (input) => weavraControl.readTaskApproval(input),
+        [WS_METHODS.weavraTaskEvidence]: (input) => weavraControl.readTaskEvidence(input),
+        [WS_METHODS.weavraFitness]: (input) => weavra.fitness(input),
+        [WS_METHODS.weavraTaskList]: (input) => readWeavraTasks(input),
+        [WS_METHODS.weavraTaskRead]: Effect.fn("WeavraTask.read")(function* (input) {
+          const [task] = yield* readWeavraTasks(input, input.taskId);
+          if (task === undefined) return yield* new WeavraTaskRpcError({ code: "TARGET_CHANGED" });
+          return task;
+        }),
+        [WS_METHODS.weavraTaskObserve]: (input) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const changes = yield* weavraControl.subscribeTaskChanges;
+              const read = Effect.gen(function* () {
+                const [task] = yield* readWeavraTasks(input, input.taskId);
+                if (task === undefined)
+                  return yield* new WeavraTaskRpcError({ code: "TARGET_CHANGED" });
+                return task;
+              });
+              const task = yield* read;
+              let revision = task.revision;
+              return Stream.concat(
+                rpcInitialItems([
+                  { kind: "snapshot" as const, task },
+                  { kind: "synchronized" as const, task },
+                ]),
+                changes.pipe(
+                  Stream.filter((id) => id === input.taskId),
+                  Stream.mapEffect(() => read),
+                  Stream.filter((next) => {
+                    if (next.revision <= revision) return false;
+                    revision = next.revision;
+                    return true;
+                  }),
+                  Stream.map((next) => ({ kind: "update" as const, task: next })),
+                ),
+              );
+            }),
+          ),
         [WS_METHODS.subscribeResourceTelemetry]: (_input) =>
           Stream.unwrap(
             Effect.map(resourceTelemetry.subscribe, ({ latest, changes }) =>
@@ -4075,6 +4195,11 @@ export const layer = Layer.unwrap(
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const npmRelease = yield* NpmRelease.NpmRelease;
+    const observer = yield* WeavraObserver.RuntimeObserver;
+    const control = Option.getOrElse(
+      yield* Effect.serviceOption(WeavraControlRpc.ControlRpc),
+      () => WeavraControlRpc.unavailable,
+    );
     const pullRequests = yield* PullRequestService.PullRequestService;
     const issues = yield* IssueService.IssueService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -4173,6 +4298,12 @@ export const layer = Layer.unwrap(
                   providerMaintenanceRunner,
                 ),
               ),
+              Layer.provide(
+                Layer.merge(
+                  Layer.succeed(WeavraObserver.RuntimeObserver, observer),
+                  Layer.succeed(WeavraControlRpc.ControlRpc, control),
+                ),
+              ),
               Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
               Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
@@ -4248,4 +4379,4 @@ export const layer = Layer.unwrap(
       ),
     );
   }),
-).pipe(Layer.provide(NpmRelease.layer));
+).pipe(Layer.provide(Layer.merge(NpmRelease.layer, WeavraObserver.layer)));

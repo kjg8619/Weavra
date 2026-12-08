@@ -106,6 +106,8 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { stableStringify } from "@t3tools/shared/relaySigning";
+import { sha256Hex } from "@t3tools/shared/sha256";
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
@@ -131,6 +133,11 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import {
+  currentTaskAnalysis,
+  QueuedOwnershipSequence,
+  WorkspaceExecutionOwnership,
+} from "../workspace/WorkspaceExecutionOwnership.ts";
 import {
   isCheckpointRestoreIsolated,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
@@ -411,6 +418,9 @@ export class OrchestratorCommandIdConflictError extends Schema.TaggedError<Orche
   },
 ) {
   override get message(): string {
+    if (this.receiptThreadId === this.commandThreadId) {
+      return `Command ${this.commandId} was already used by a different operation on this thread.`;
+    }
     return `Command ${this.commandId} was already handled for thread ${this.receiptThreadId} and cannot be replayed for ${this.commandThreadId}.`;
   }
 }
@@ -1784,6 +1794,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const commandReceipts = yield* CommandReceiptStoreV2;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const ownership = yield* Effect.serviceOption(WorkspaceExecutionOwnership);
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
@@ -17550,22 +17561,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const replayCommandReceipt = Effect.fn("orchestrationV2.dispatch.replayReceipt")(function* (
     command: OrchestrationV2ServerCommand,
     receipt: CommandReceiptV2,
+    taskFingerprint?: string,
   ) {
-    if (receipt.status === "rejected") {
-      return yield* new OrchestratorCommandPreviouslyRejectedError({
-        commandId: command.commandId,
-        commandType: command.type,
-        detail: receipt.error ?? "Previously rejected.",
-      });
-    }
     const dispatchThreadId = commandThreadId(command);
-    // Receipts only prove execution for the thread they were recorded against.
-    if (receipt.threadId !== dispatchThreadId) {
+    if (receipt.threadId !== dispatchThreadId || receipt.taskFingerprint !== taskFingerprint) {
       return yield* new OrchestratorCommandIdConflictError({
         commandId: command.commandId,
         commandType: command.type,
         receiptThreadId: receipt.threadId,
         commandThreadId: dispatchThreadId,
+      });
+    }
+    if (receipt.status === "rejected") {
+      return yield* new OrchestratorCommandPreviouslyRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        detail: receipt.error ?? "Previously rejected.",
       });
     }
     const storedEvents = yield* eventSink.readByCommandId({ commandId: command.commandId }).pipe(
@@ -17611,6 +17622,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       "orchestration_v2.thread_id": commandThreadId(command),
     });
 
+    const analysis = yield* currentTaskAnalysis;
+    const taskFingerprint =
+      command.type === "message.dispatch" && analysis !== undefined
+        ? `sha256:${sha256Hex(stableStringify({ domain: "weavra.analysis-dispatch.v1", analysis, command }))}`
+        : undefined;
     const existingReceipt = yield* commandReceipts.getByCommandId(command.commandId).pipe(
       Effect.mapError(
         (cause) =>
@@ -17623,7 +17639,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
     if (Option.isSome(existingReceipt)) {
-      return yield* replayCommandReceipt(command, existingReceipt.value);
+      return yield* replayCommandReceipt(command, existingReceipt.value, taskFingerprint);
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.
@@ -17642,6 +17658,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A steer follow-up takes its place first and starts the queue after it commits. A send that
     // beats the run-end reaction places the ended run's unread steers before it starts anything.
     if (
+      taskFingerprint === undefined &&
       command.type === "message.dispatch" &&
       command.restartContinuationOfRunId === undefined &&
       command.steerFollowUpOfRunId === undefined &&
@@ -17704,6 +17721,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               organization,
             });
           }
+          if (taskFingerprint !== undefined) return yield* cause;
           const rejectedAt = yield* DateTime.now;
           const receipt = yield* eventSink
             .commitRejectedCommand({
@@ -17741,6 +17759,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+    if (taskFingerprint !== undefined) {
+      const created = plan.events.filter((event) => event.type === "run.created");
+      const run = created[0]?.payload;
+      if (created.length !== 1 || (run?.status !== "queued" && run?.status !== "starting")) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Controlled analysis must create a new run with durable start admission.",
+        });
+      }
+    }
     if (plan.events.length === 0 && plan.effects.length === 0 && cancelledTask === undefined) {
       // A settle that ended nothing still records its receipt: a replayed Stop
       // effect then finds it instead of settling work that appeared since.
@@ -17791,6 +17820,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: commandThreadId(command),
         commandType: command.type,
         acceptedAt,
+        ...(taskFingerprint === undefined || command.type !== "message.dispatch"
+          ? {}
+          : { taskFingerprint, unusedTaskMessageId: command.messageId }),
         events:
           cancelledTask === undefined
             ? plan.events
@@ -17823,21 +17855,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
-    if (committed.receipt.status === "rejected") {
-      return yield* new OrchestratorCommandPreviouslyRejectedError({
-        commandId: command.commandId,
-        commandType: command.type,
-        detail: committed.receipt.error ?? "Previously rejected.",
-      });
-    }
-    // A concurrent command with this id for another thread can commit first,
-    // under that thread's lock; its receipt is not this command's result.
-    if (committed.receipt.threadId !== commandThreadId(command)) {
+    // A competing command can win under another lock. Check whose receipt it
+    // is before treating its status or rejection detail as this command's.
+    if (
+      committed.receipt.threadId !== commandThreadId(command) ||
+      committed.receipt.taskFingerprint !== taskFingerprint
+    ) {
       return yield* new OrchestratorCommandIdConflictError({
         commandId: command.commandId,
         commandType: command.type,
         receiptThreadId: committed.receipt.threadId,
         commandThreadId: commandThreadId(command),
+      });
+    }
+    if (committed.receipt.status === "rejected") {
+      return yield* new OrchestratorCommandPreviouslyRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        detail: committed.receipt.error ?? "Previously rejected.",
       });
     }
     if (
@@ -17891,10 +17926,97 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     } satisfies OrchestratorV2DispatchResult;
   }, withCommandMetrics);
 
+  const admitProviderDispatch = Effect.fn("orchestrationV2.dispatch.admitProvider")(function* (
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>,
+    dispatch: Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>,
+  ) {
+    if (Option.isNone(ownership)) return yield* dispatch;
+    const thread = yield* projectionStore
+      .getThreadShell(command.threadId)
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    if (thread === null) return yield* dispatch;
+    const project = yield* projects.get(thread.projectId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          }),
+      ),
+    );
+    if (Option.isNone(project)) return yield* dispatch;
+    const ownershipSequence = yield* QueuedOwnershipSequence;
+    const cwd = thread.worktreePath ?? project.value.workspaceRoot;
+    const admission = ownership.value.withOperation(
+      {
+        cwd,
+        kind: "provider-admission",
+        threadId: thread.id,
+        ...(ownershipSequence === undefined ? {} : { ownershipSequence }),
+      },
+      dispatch,
+    );
+    // A generic continuation does not carry controlled analysis's provider mode.
+    // Check every supplied lineage field, not just the first nonempty one.
+    const owner = ownership.value;
+    const guarded = Effect.gen(function* () {
+      const sources = new Set([
+        command.restartContinuationOfRunId,
+        command.usageLimitContinuationOfRunId,
+        command.manualContinuationOfRunId,
+        command.steerFollowUpOfRunId,
+      ]);
+      for (const source of sources) {
+        if (source === undefined) continue;
+        const authority = yield* owner.withStoredTaskAnalysis(source, cwd, currentTaskAnalysis);
+        if (authority !== undefined) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Controlled task analysis cannot continue through ordinary dispatch.",
+          });
+        }
+      }
+      return yield* admission;
+    });
+    return yield* guarded.pipe(
+      Effect.catchTags({
+        WorkspaceOwnershipError: (cause) =>
+          Effect.fail(
+            new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause,
+            }),
+          ),
+      }),
+    );
+  });
+
   // An accepted Stop must invalidate waiting retries before releasing the thread lock.
   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
     const [command] = args;
     const dispatch = dispatchCommandWithReceipt(...args);
+    if (command.type === "message.dispatch") {
+      return commandReceipts.getByCommandId(command.commandId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause,
+            }),
+        ),
+        Effect.flatMap((receipt) =>
+          Option.isSome(receipt) ? dispatch : admitProviderDispatch(command, dispatch),
+        ),
+      );
+    }
     if (command.type !== "thread.stop") return dispatch;
     return dispatch.pipe(
       Effect.tap((result) =>
@@ -17915,6 +18037,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+    const inheritedOwnershipSequence = yield* QueuedOwnershipSequence;
+    const ownershipSequence =
+      (command.type === "message.dispatch" || command.type === "checkpoint.rollback") &&
+      inheritedOwnershipSequence === undefined &&
+      Option.isSome(ownership)
+        ? yield* ownership.value.captureOwnershipSequence().pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause,
+                }),
+            ),
+          )
+        : inheritedOwnershipSequence;
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
     // outside the locks its commit takes, so a fork right after a turn starts from that turn.
     if (
@@ -17932,7 +18070,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
-      dispatchWithReceiptEffect(command),
+      dispatchWithReceiptEffect(command).pipe(
+        Effect.provideService(QueuedOwnershipSequence, ownershipSequence),
+      ),
     );
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.

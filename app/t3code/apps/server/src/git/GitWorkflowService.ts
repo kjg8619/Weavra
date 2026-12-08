@@ -2,6 +2,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 
 import {
   GitManagerError,
@@ -35,6 +37,7 @@ import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { WorkspaceExecutionOwnership } from "../workspace/WorkspaceExecutionOwnership.ts";
 
 export class GitWorkflowService extends Context.Service<
   GitWorkflowService,
@@ -209,6 +212,38 @@ export const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const gitManager = yield* GitManager.GitManager;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const ownership = yield* Effect.serviceOption(WorkspaceExecutionOwnership);
+
+  const withGitWrite = <A, R>(
+    operation: string,
+    target: string | { readonly cwd: string; readonly path: string | null },
+    effect: Effect.Effect<A, GitCommandError, R>,
+  ): Effect.Effect<A, GitCommandError, R> => {
+    if (Option.isNone(ownership)) return effect;
+    const cwd = typeof target === "string" ? target : target.cwd;
+    const destination =
+      typeof target === "string" || target.path === null ? [] : [path.resolve(cwd, target.path)];
+    return ownership.value
+      .withOperation(
+        { cwd, kind: "git", sharedGitMetadata: true, additionalPaths: destination },
+        effect,
+      )
+      .pipe(
+        Effect.catchTags({
+          WorkspaceOwnershipError: (cause) =>
+            Effect.fail(
+              new GitCommandError({
+                operation,
+                command: "git",
+                cwd,
+                detail: cause.detail,
+                cause,
+              }),
+            ),
+        }),
+      );
+  };
 
   // Nested projects and path aliases must share the checkout's branch-mutation lease.
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
@@ -439,8 +474,11 @@ export const make = Effect.gen(function* () {
         );
     }),
     pullCurrentBranch: Effect.fn("GitWorkflowService.pullCurrentBranch")(function (cwd) {
-      return ensureGitCommand("GitWorkflowService.pullCurrentBranch", cwd).pipe(
-        Effect.andThen(git.pullCurrentBranch(cwd)),
+      const operation = "GitWorkflowService.pullCurrentBranch";
+      return withGitWrite(
+        operation,
+        cwd,
+        ensureGitCommand(operation, cwd).pipe(Effect.andThen(git.pullCurrentBranch(cwd))),
       );
     }),
     runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function (input, options) {
@@ -479,8 +517,13 @@ export const make = Effect.gen(function* () {
       );
     }),
     createWorktree: Effect.fn("GitWorkflowService.createWorktree")(function (input, options) {
-      return ensureGitCommand("GitWorkflowService.createWorktree", input.cwd).pipe(
-        Effect.andThen(gitManager.createWorktree(input, options)),
+      const operation = "GitWorkflowService.createWorktree";
+      return withGitWrite(
+        operation,
+        input,
+        ensureGitCommand(operation, input.cwd).pipe(
+          Effect.andThen(gitManager.createWorktree(input, options)),
+        ),
       );
     }),
     updateWorktreeSubmodules: Effect.fn("GitWorkflowService.updateWorktreeSubmodules")(
@@ -553,7 +596,10 @@ export const make = Effect.gen(function* () {
       },
     ),
     // A bare project has no work tree to resolve; the driver checks the worktree belongs to `cwd`.
-    removeWorktree: git.removeWorktree,
+    removeWorktree: Effect.fn("GitWorkflowService.removeWorktree")(
+      (input: VcsRemoveWorktreeInput) =>
+        withGitWrite("GitWorkflowService.removeWorktree", input, git.removeWorktree(input)),
+    ),
     pruneWorktrees: Effect.fn("GitWorkflowService.pruneWorktrees")(function (input) {
       return ensureGitCommand("GitWorkflowService.pruneWorktrees", input.cwd).pipe(
         Effect.andThen(git.pruneWorktrees(input)),
@@ -565,18 +611,28 @@ export const make = Effect.gen(function* () {
       );
     }),
     createRef: Effect.fn("GitWorkflowService.createRef")(function (input) {
-      return ensureGitCommand("GitWorkflowService.createRef", input.cwd).pipe(
-        Effect.flatMap((handle) =>
-          input.switchRef
-            ? withCheckoutLease(handle.repository.rootPath, git.createRef(input))
-            : git.createRef(input),
+      const operation = "GitWorkflowService.createRef";
+      return withGitWrite(
+        operation,
+        input.cwd,
+        ensureGitCommand(operation, input.cwd).pipe(
+          Effect.flatMap((handle) =>
+            input.switchRef
+              ? withCheckoutLease(handle.repository.rootPath, git.createRef(input))
+              : git.createRef(input),
+          ),
         ),
       );
     }),
     switchRef: Effect.fn("GitWorkflowService.switchRef")(function (input) {
-      return ensureGitCommand("GitWorkflowService.switchRef", input.cwd).pipe(
-        Effect.flatMap((handle) =>
-          withCheckoutLease(handle.repository.rootPath, Effect.scoped(git.switchRef(input))),
+      const operation = "GitWorkflowService.switchRef";
+      return withGitWrite(
+        operation,
+        input.cwd,
+        ensureGitCommand(operation, input.cwd).pipe(
+          Effect.flatMap((handle) =>
+            withCheckoutLease(handle.repository.rootPath, Effect.scoped(git.switchRef(input))),
+          ),
         ),
       );
     }),

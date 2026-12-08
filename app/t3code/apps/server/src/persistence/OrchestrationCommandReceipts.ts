@@ -22,6 +22,7 @@ export const OrchestrationCommandReceipt = Schema.Struct({
   resultSequence: NonNegativeInt,
   status: Schema.Literals(["accepted", "rejected"]),
   error: Schema.NullOr(Schema.String),
+  taskFingerprint: Schema.optionalKey(Schema.String),
 });
 export type OrchestrationCommandReceipt = typeof OrchestrationCommandReceipt.Type;
 
@@ -65,7 +66,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
           accepted_at,
           result_sequence,
           status,
-          error
+          error,
+          task_fingerprint
         )
         VALUES (
           ${receipt.commandId},
@@ -75,7 +77,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
           ${receipt.acceptedAt},
           ${receipt.resultSequence},
           ${receipt.status},
-          ${receipt.error}
+          ${receipt.error},
+          ${receipt.taskFingerprint ?? null}
         )
         ON CONFLICT (command_id)
         DO UPDATE SET
@@ -85,13 +88,17 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
           accepted_at = excluded.accepted_at,
           result_sequence = excluded.result_sequence,
           status = excluded.status,
-          error = excluded.error
+          error = excluded.error,
+          task_fingerprint = excluded.task_fingerprint
       `,
   });
 
   const findReceiptByCommandId = SqlSchema.findOneOption({
     Request: GetByCommandIdInput,
-    Result: OrchestrationCommandReceipt,
+    Result: Schema.Struct({
+      ...OrchestrationCommandReceipt.fields,
+      taskFingerprint: Schema.NullOr(Schema.String),
+    }),
     execute: ({ commandId }) =>
       sql`
         SELECT
@@ -102,7 +109,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
           accepted_at AS "acceptedAt",
           result_sequence AS "resultSequence",
           status,
-          error
+          error,
+          task_fingerprint AS "taskFingerprint"
         FROM orchestration_command_receipts
         WHERE command_id = ${commandId}
       `,
@@ -125,7 +133,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
         accepted_at,
         result_sequence,
         status,
-        error
+        error,
+        task_fingerprint
       )
       VALUES (
         ${receipt.commandId},
@@ -135,7 +144,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
         ${receipt.acceptedAt},
         ${receipt.resultSequence},
         ${receipt.status},
-        ${receipt.error}
+        ${receipt.error},
+        ${receipt.taskFingerprint ?? null}
       )
       ON CONFLICT(command_id) DO NOTHING
       RETURNING command_id
@@ -151,6 +161,12 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
   ) =>
     findReceiptByCommandId(input).pipe(
       NodeSqliteClient.readOnly,
+      Effect.map(
+        Option.map(({ taskFingerprint, ...receipt }) => ({
+          ...receipt,
+          ...(taskFingerprint === null ? {} : { taskFingerprint }),
+        })),
+      ),
       Effect.mapError(
         toPersistenceSqlError("OrchestrationCommandReceiptRepository.getByCommandId:query"),
       ),

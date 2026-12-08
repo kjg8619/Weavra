@@ -24,6 +24,10 @@ import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
+  QueuedOwnershipSequence,
+  WorkspaceExecutionOwnership,
+} from "../workspace/WorkspaceExecutionOwnership.ts";
+import {
   withCheckpointRestoreReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
@@ -143,17 +147,21 @@ export const layer: Layer.Layer<
     const projects = yield* ProjectStore.ProjectStoreV2;
     const path = yield* Path.Path;
     const taskFolders = yield* TaskFolders.TaskFolders;
+    const ownership = yield* Effect.serviceOption(WorkspaceExecutionOwnership);
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
 
-    const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (input: {
-      readonly threadId: ThreadId;
-      readonly providerThreadId: ProviderThreadId;
-      readonly checkpointId: CheckpointId;
-      readonly scopeId: CheckpointScopeId;
-      readonly restoreFiles?: boolean;
-      readonly requestId?: CommandId;
-    }) {
+    const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (
+      input: {
+        readonly threadId: ThreadId;
+        readonly providerThreadId: ProviderThreadId;
+        readonly checkpointId: CheckpointId;
+        readonly scopeId: CheckpointScopeId;
+        readonly restoreFiles?: boolean;
+        readonly requestId?: CommandId;
+      },
+      expectedWorktree: string | null,
+    ) {
       // A leftover folder set aside for a new checkout, kept until the session opens: the
       // provider can still change (reconcile) until then, and any failure puts the folder back.
       let setAside: { readonly worktreePath: string; readonly aside: string } | undefined;
@@ -188,6 +196,7 @@ export const layer: Layer.Layer<
           providerThreadId: input.providerThreadId,
           checkpointId: input.checkpointId,
         });
+      if (worktreePath !== expectedWorktree) return yield* invalidTarget();
       if (
         providerThread === undefined ||
         providerThread.providerSessionId === null ||
@@ -579,9 +588,41 @@ export const layer: Layer.Layer<
         function* (input) {
           // Storage cleanup removes worktrees under the same lease.
           const thread = yield* projections.getThread(input.threadId);
-          if (thread.worktreePath === null) return yield* execute(input);
+          const guarded = Effect.gen(function* () {
+            if (Option.isNone(ownership)) return yield* execute(input, thread.worktreePath);
+            const folder =
+              thread.worktreePath === null ? null : yield* taskFolders.find(thread.worktreePath);
+            const project = yield* projects.get(thread.projectId);
+            const projectRoot = Option.isSome(project) ? project.value.workspaceRoot : undefined;
+            const cwd = thread.worktreePath ?? projectRoot;
+            if (cwd === undefined)
+              return yield* new CheckpointRollbackExecutionError({
+                reason: "rollback-target-invalid",
+                threadId: input.threadId,
+                providerThreadId: input.providerThreadId,
+                checkpointId: input.checkpointId,
+              });
+            const ownershipSequence = yield* QueuedOwnershipSequence;
+            return yield* ownership.value.withFreshOperation(
+              {
+                cwd,
+                kind: "checkpoint",
+                threadId: input.threadId,
+                additionalPaths: [
+                  ...(projectRoot !== undefined && projectRoot !== cwd ? [projectRoot] : []),
+                  ...(folder?.repositories.flatMap((repo) => [
+                    repo.repositoryPath,
+                    repo.worktreePath,
+                  ]) ?? []),
+                ],
+                ...(ownershipSequence === undefined ? {} : { ownershipSequence }),
+              },
+              execute(input, thread.worktreePath),
+            );
+          });
+          if (thread.worktreePath === null) return yield* guarded;
           const worktreePath = path.resolve(thread.worktreePath);
-          const rollback = withWorkspaceLease(worktreePath, execute(input));
+          const rollback = withWorkspaceLease(worktreePath, guarded);
           // Shared-workspace restores are rejected and conversation-only rewinds
           // touch no files; reserving for them would stall turn starts on the
           // slow provider rollback for nothing.

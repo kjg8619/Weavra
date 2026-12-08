@@ -91,6 +91,7 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
   managerXdgConfigHome = xdgConfigHome,
   installBinDir?: string,
   installerPwd?: string,
+  sourceOnly = false,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -296,6 +297,7 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
         baseDir: serviceBaseDir,
         logsDir: path.join(serviceBaseDir, "userdata", "logs"),
         cliVersion,
+        sourceOnly,
         host: { execPath: hostExecPath },
       });
     }).pipe(
@@ -358,6 +360,29 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
 });
 
 it.layer(NodeServices.layer)("boot service install", (it) => {
+  it.effect("refuses source-only installation before any service manager or download work", () =>
+    Effect.gen(function* () {
+      const { service, commands, fs, runtime, statePath } = yield* makeHarness(
+        "linux",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+      yield* fs.remove(runtime.sentinelPath);
+      const before = [...commands];
+      const result = yield* service.install().pipe(Effect.flip);
+      expect(result).toMatchObject({
+        _tag: "BootServicePrerequisiteError",
+        problem: "source-checkout-required",
+      });
+      expect(commands).toEqual(before);
+      expect(yield* fs.exists(statePath)).toBe(false);
+    }),
+  );
+
   it.effect(
     "fails before installing files or validating a runtime when lingering needs an administrator",
     () =>

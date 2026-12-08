@@ -301,7 +301,6 @@ import {
 } from "@t3tools/client-runtime/providerSkills";
 import { chatGitStatusAtom, NO_CHAT_GIT_STATUS_ATOM, vcsEnvironment } from "../state/vcs";
 import {
-  type EnvironmentPresentation,
   useEnvironment,
   useEnvironmentProviders,
   useEnvironments,
@@ -323,6 +322,9 @@ import {
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import { WeavraTaskStatus } from "./chat/WeavraTaskStatus";
+import { WeavraProjectSetupStatus } from "./chat/WeavraProjectSetupStatus";
+import { WeavraFactCandidates } from "./chat/WeavraFactCandidates";
 import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
@@ -465,7 +467,6 @@ const EMPTY_FEEDBACK_SUBMISSIONS: ReadonlyArray<CodexFeedbackSubmission> = [];
 const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const EMPTY_TURN_ITEMS: ThreadStructure["turnItems"] = [];
 const EMPTY_RUNS: ThreadStructure["runs"] = [];
-const EMPTY_AUTO_UPDATE_ENVIRONMENTS: ReadonlyArray<EnvironmentPresentation> = [];
 const EMPTY_COMPOSER_BANNER_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
 
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
@@ -1545,21 +1546,10 @@ export default function ChatView(props: ChatViewProps) {
     (!draftThread?.branch || draftThread.environmentSelection === "auto") &&
     !draftThread?.worktreePath,
   );
-  const autoUpdateEnvironments = automaticEnvironment
-    ? logicalProjectEnvironments.flatMap(({ environmentId }) => {
-        const environment = environmentById.get(environmentId);
-        return environment ? [environment] : [];
-      })
-    : EMPTY_AUTO_UPDATE_ENVIRONMENTS;
   const systemComposerBannerItems = useSystemComposerBanners({
     activeEnvironment,
     activeEnvironmentUnavailable,
     activeEnvironmentUnavailableState,
-    activeThreadEnvironmentId: activeThread?.environmentId ?? null,
-    serverConfig,
-    hasMultipleRegisteredEnvironments: environments.length > 1,
-    automaticEnvironment,
-    autoUpdateEnvironments,
   });
   const providerInstanceEntries = providerInstanceEntriesFor(
     providerStatuses,
@@ -4071,6 +4061,35 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {isServerThread && activeThread ? (
+                      <>
+                        <WeavraTaskStatus
+                          environmentId={activeThread.environmentId}
+                          projectId={activeThread.projectId}
+                          threadId={activeThread.id}
+                        />
+                        <WeavraProjectSetupStatus
+                          environmentId={activeThread.environmentId}
+                          projectId={activeThread.projectId}
+                          threadId={activeThread.id}
+                        />
+                        {canOperateThread &&
+                        activeProjectCwd !== null &&
+                        !activeThread.worktreePath ? (
+                          <WeavraFactCandidates
+                            key={JSON.stringify([
+                              activeThread.environmentId,
+                              activeThread.projectId,
+                              activeThread.id,
+                              activeProjectCwd,
+                            ])}
+                            environmentId={activeThread.environmentId}
+                            projectId={activeThread.projectId}
+                            workspaceRoot={activeProjectCwd}
+                          />
+                        ) : null}
+                      </>
+                    ) : null}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
