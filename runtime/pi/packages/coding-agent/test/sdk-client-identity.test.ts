@@ -152,13 +152,13 @@ describe("createAgentSession client identity", () => {
 			attribution: PI_ATTRIBUTION,
 		});
 		expect(getAttributionHeaders(nvidiaModel, nvidiaOptions?.identity)).toEqual({
-			"X-BILLING-INVOKE-ORIGIN": "Pi",
+			"X-BILLING-INVOKE-ORIGIN": "Weavra",
 		});
 
 		const opencodeModel = createModel("opencode", "https://opencode.ai/zen/v1");
 		const opencodeOptions = await captureOptions(opencodeModel);
 		expect(getAttributionHeaders(opencodeModel, opencodeOptions?.identity)).toEqual({
-			"x-opencode-client": "pi",
+			"x-opencode-client": "Weavra",
 		});
 	});
 

@@ -3393,7 +3393,7 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
-			if (text === "/share") {
+			if (text === "/share" || text.startsWith("/share ")) {
 				await this.handleShareCommand();
 				this.editor.setText("");
 				return;

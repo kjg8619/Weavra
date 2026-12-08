@@ -18,8 +18,8 @@ export const DEFAULT_APP_KEYBINDINGS = {
 	"tui.select.down": { defaultKeys: ["down", "j"], description: "Graph scroll down" },
 	"tui.select.pageUp": TUI_KEYBINDINGS["tui.select.pageUp"],
 	"tui.select.pageDown": TUI_KEYBINDINGS["tui.select.pageDown"],
-	"tui.altScreen.top": TUI_KEYBINDINGS["tui.altScreen.top"],
-	"tui.altScreen.bottom": TUI_KEYBINDINGS["tui.altScreen.bottom"],
+	"tui.altScreen.top": { defaultKeys: ["home", "ctrl+home"], description: "Scroll graph to top" },
+	"tui.altScreen.bottom": { defaultKeys: ["end", "ctrl+end"], description: "Scroll graph to bottom" },
 	"tui.select.cancel": { defaultKeys: ["escape", "q", "ctrl+c"], description: "Close Graph viewer only" },
 } as const satisfies KeybindingDefinitions;
 const colors: Record<GraphNodeStatus, "success" | "accent" | "dim" | "warning" | "error" | "muted"> = {

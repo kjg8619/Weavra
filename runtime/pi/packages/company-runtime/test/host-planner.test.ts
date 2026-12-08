@@ -362,9 +362,10 @@ describe("planning lifecycle (§3, §5)", () => {
 		expect(planner).toMatchObject({ status: "FAILED", failureCode: "DRAFT_INVALID", usage: { invocations: 3 } });
 		expect(faux.state.callCount).toBe(3);
 		expect(faux.getPendingResponseCount()).toBe(1);
+		// Pi 1.8 carries the prompt and tool declarations in the leading system message.
 		// The reminder came first; the one correction answered the failed submission's tool call.
 		const roles = third!.messages.map((message) => message.role);
-		expect(roles).toEqual(["user", "assistant", "user", "assistant", "toolResult"]);
+		expect(roles).toEqual(["system", "user", "assistant", "user", "assistant", "toolResult"]);
 		expect(userTexts(third!)[1]).toBe(PLANNER_REMINDER);
 		const [correction] = toolResultTexts(third!);
 		expect(correction).toBe(
@@ -511,7 +512,13 @@ describe("planning lifecycle (§3, §5)", () => {
 		]);
 		await client.start();
 		expect((await client.settle()).planner).toMatchObject({ status: "READY", usage: { invocations: 2 } });
-		expect(context!.messages.map((message) => message.role)).toEqual(["user", "assistant", "toolResult", "user"]);
+		expect(context!.messages.map((message) => message.role)).toEqual([
+			"system",
+			"user",
+			"assistant",
+			"toolResult",
+			"user",
+		]);
 		expect(toolResultTexts(context!)).toEqual(["Tool runtime_list_files not found"]);
 		expect(userTexts(context!).at(-1)).toBe(PLANNER_REMINDER);
 	});

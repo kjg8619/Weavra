@@ -308,12 +308,11 @@ await main(process.argv.slice(2));
 		await writeFile(
 			cli,
 			`#!${process.execPath}
-import { writeFileSync } from 'node:fs';
 import { SessionManager } from ${JSON.stringify(manager)};
 const args = process.argv.slice(2);
 const explicit = args.includes('--session-dir') ? args[args.indexOf('--session-dir') + 1] : undefined;
 const session = args.includes('--continue') ? SessionManager.continueRecent(process.cwd(), explicit) : SessionManager.create(process.cwd(), explicit);
-if (!args.includes('--continue')) writeFileSync(session.getSessionFile(), JSON.stringify(session.getHeader()) + '\\n');
+if (!args.includes('--continue')) session.appendMessage({ role: 'user', content: 'Hello', timestamp: Date.now() });
 console.log(JSON.stringify({id:session.getSessionId(), directory:session.getSessionDir(), file:session.getSessionFile()}));
 `,
 		);

@@ -65,9 +65,9 @@ describe("Weavra command guard in the parent conversation (#5)", () => {
 		await harness.session.prompt("clean the build");
 		expect(executed).toEqual(["ls -la"]);
 		const [allowed, refused] = getAssistantTexts(harness).filter((text) => text.includes("|"));
-		expect(allowed).toBe("user,assistant,toolResult|ran");
-		// Guard records never enter the model context: only the conversation messages are sent.
-		expect(refused.split("|")[0]).toBe("user,assistant,toolResult,assistant,user,assistant,toolResult");
+		expect(allowed).toBe("system,user,assistant,toolResult|ran");
+		// Guard records never enter the model context: only the system message and conversation are sent.
+		expect(refused.split("|")[0]).toBe("system,user,assistant,toolResult,assistant,user,assistant,toolResult");
 		expect(refused).toContain("this destructive bash command was not run");
 		expect(refused).toContain("not available in print mode");
 		expect(guardEntries(harness).map((entry) => [entry.category, entry.confirmation, entry.decision])).toEqual([

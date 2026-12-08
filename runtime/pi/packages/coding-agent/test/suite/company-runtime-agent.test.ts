@@ -6,7 +6,9 @@ import {
 	fauxThinking,
 	fauxToolCall,
 	getCurrentSystemPrompt,
+	getCurrentTools,
 	type JsonObject,
+	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { SpanOptions, TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
@@ -213,7 +215,7 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 	});
 
 	it("creates independent Developer/Reviewer sessions, profiles and explicit review material without implicit reasoning", async () => {
-		const contexts: Context[] = [];
+		const contexts: TranscriptContext[] = [];
 		harness.setResponses([
 			(context) => {
 				contexts.push(context);
@@ -245,12 +247,11 @@ describe("Company Runtime S3 SDK adapter (faux only)", () => {
 		expect(JSON.stringify(contexts[1])).toContain("-original");
 		expect(JSON.stringify(contexts[1])).not.toContain("DEVELOPER_PRIVATE_REASONING");
 		expect(JSON.stringify(store.snapshot)).not.toContain("DEVELOPER_PRIVATE_REASONING");
-		expect(contexts[1].tools?.map((tool) => tool.name).sort()).toEqual([
-			"runtime_list_files",
-			"runtime_read",
-			"runtime_search",
-			"submit_review",
-		]);
+		expect(
+			getCurrentTools(contexts[1].messages)
+				.map((tool) => tool.name)
+				.sort(),
+		).toEqual(["runtime_list_files", "runtime_read", "runtime_search", "submit_review"]);
 		expect(
 			workers[1].messages.some(
 				(message) => message.role === "toolResult" && JSON.stringify(message.content).includes("original"),

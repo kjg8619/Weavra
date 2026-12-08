@@ -73,7 +73,9 @@ describe("client identity", () => {
 
 	it("formats user agents", () => {
 		expect(formatUserAgent()).toBe(`weavra/${PI_AI_VERSION} (${process.platform}; ${runtime}; ${process.arch})`);
-		expect(formatUserAgent({ version: "9.9.9" })).toBe(`weavra/9.9.9 (${process.platform}; ${runtime}; ${process.arch})`);
+		expect(formatUserAgent({ version: "9.9.9" })).toBe(
+			`weavra/9.9.9 (${process.platform}; ${runtime}; ${process.arch})`,
+		);
 		expect(formatUserAgent({ userAgent: "short", version: "9.9.9" })).toBe("weavra");
 		expect(formatUserAgent({ userAgent: { custom: "acme/1.0" } })).toBe("acme/1.0");
 	});

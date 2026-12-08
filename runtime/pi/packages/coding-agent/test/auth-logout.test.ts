@@ -43,7 +43,7 @@ describe("weavra auth logout", () => {
 	test("removes a stored account login", async () => {
 		const { credentials, lines, run } = await setup({ radius: oauthCredential });
 		expect(await run(["radius"])).toBe(0);
-		expect(lines).toEqual(["Logged out of Radius."]);
+		expect(lines).toEqual(["Logged out of radius."]);
 		expect(await credentials.read("radius")).toBeUndefined();
 	});
 
@@ -62,9 +62,9 @@ describe("weavra auth logout", () => {
 
 	test("succeeds when nothing is stored, so it can be repeated", async () => {
 		const { lines, run } = await setup({});
-		expect(await run(["radius"])).toBe(0);
+		expect(await run(["openai"])).toBe(0);
 		expect(lines).toEqual([
-			"No stored credentials for Radius. Environment variables and models.json config are unchanged.",
+			"No stored credentials for OpenAI. Environment variables and models.json config are unchanged.",
 		]);
 	});
 
@@ -88,7 +88,7 @@ describe("weavra auth logout", () => {
 			new CredentialSynchronizationError("radius", "logout", undefined, { cause: new Error("snapshot failed") }),
 		);
 		expect(await run(["radius"])).toBe(1);
-		expect(errors[0]).toContain("Credentials removed for Radius, but local model state could not be synchronized:");
+		expect(errors[0]).toContain("Credentials removed for radius, but local model state could not be synchronized:");
 	});
 
 	test("rejects an unknown provider and lists the stored credentials", async () => {

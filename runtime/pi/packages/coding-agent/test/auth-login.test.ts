@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryModelsStore, type Model, type Provider } from "@earendil-works/pi-ai";
@@ -405,7 +405,7 @@ describe("weavra auth login", () => {
 		const { modelRuntime } = await setup({ apiKey: { name: "AWS profile", resolve: async () => undefined } });
 		const terminal = scriptedTerminal([]);
 		expect(await run([PROVIDER_ID], modelRuntime, terminal)).toBe(1);
-		expect(terminal.errors).toEqual(["Login Test is configured outside pi (AWS profile)."]);
+		expect(terminal.errors).toEqual(["Login Test is configured outside weavra (AWS profile)."]);
 	});
 
 	test("Ctrl+C during the catalog refresh skips it and keeps the login", async () => {
@@ -421,7 +421,9 @@ describe("weavra auth login", () => {
 		);
 		const terminal = scriptedTerminal(["sk-test"]);
 		expect(await run([PROVIDER_ID], modelRuntime, terminal, controller.signal)).toBe(0);
-		expect(terminal.lines).toContain("Skipped the Login Test model catalog refresh; pi refreshes it on next start.");
+		expect(terminal.lines).toContain(
+			"Skipped the Login Test model catalog refresh; weavra refreshes it on next start.",
+		);
 		expect(await credentials.read(PROVIDER_ID)).toMatchObject({ type: "api_key", key: "sk-test" });
 	});
 
@@ -436,6 +438,7 @@ describe("weavra auth login", () => {
 	});
 
 	test.each(["radius-mcp", "radius_mcp"])("keeps unrelated MCP servers when %s is occupied", async (fallback) => {
+		vi.stubEnv("PI_RADIUS_GATEWAY", "https://gateway.example.invalid");
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-auth-login-"));
 		try {
 			const { modelRuntime } = await setup({ apiKey: bothMethods.apiKey }, "radius");
@@ -450,7 +453,7 @@ describe("weavra auth login", () => {
 			expect(await run(["radius"], modelRuntime, terminal, undefined, agentDir)).toBe(0);
 			expect(JSON.parse(readFileSync(mcpPath, "utf8")).mcpServers).toEqual({
 				...servers,
-				"radius-mcp-3": { url: "https://radius.pi.dev/mcp", auth: { provider: "radius" } },
+				"radius-mcp-3": { url: "https://gateway.example.invalid/mcp", auth: { provider: "radius" } },
 			});
 			expect(terminal.lines).toContain(`Added MCP server "radius-mcp-3" in ${mcpPath} to use the Login Test login.`);
 		} finally {
@@ -458,16 +461,21 @@ describe("weavra auth login", () => {
 		}
 	});
 
-	test("configures the Radius MCP server without asking, once", async () => {
+	test("configures an explicit Radius MCP gateway only after it is selected, and only once", async () => {
+		vi.stubEnv("PI_RADIUS_GATEWAY", undefined);
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-auth-login-"));
 		try {
 			const { modelRuntime } = await setup({ apiKey: bothMethods.apiKey }, "radius");
 			const mcpPath = join(agentDir, "mcp.json");
+			expect(await run(["radius"], modelRuntime, scriptedTerminal(["sk-test"]), undefined, agentDir)).toBe(0);
+			expect(existsSync(mcpPath)).toBe(false);
+			vi.stubEnv("PI_RADIUS_GATEWAY", "https://gateway.example.invalid");
 			const first = scriptedTerminal(["sk-test"]);
 			expect(await run(["radius"], modelRuntime, first, undefined, agentDir)).toBe(0);
 			expect(first.questions).toEqual(["Enter Login Test API key: "]);
 			expect(first.lines).toContain(`Added MCP server "radius" in ${mcpPath} to use the Login Test login.`);
 			expect(JSON.parse(readFileSync(mcpPath, "utf8")).mcpServers.radius).toMatchObject({
+				url: "https://gateway.example.invalid/mcp",
 				auth: { provider: "radius" },
 			});
 

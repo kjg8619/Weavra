@@ -205,6 +205,9 @@ export async function signInMcpServer(options: {
 }): Promise<void> {
 	const { serverUrl, store, challenge, prompt, signal } = options;
 	const settings = piSettings(options.settings);
+	if (settings.clientRegistration === "cimd") {
+		throw new Error('oauth.clientRegistration "cimd" needs Client ID Metadata Documents; Weavra does not host them.');
+	}
 	const { callback, redirectUrl } = await listenForLoopbackSignIn({
 		serverUrl,
 		store,
